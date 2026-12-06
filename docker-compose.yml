@@ -24,9 +24,25 @@ services:
       setup: { condition: service_completed_successfully }
     ports:
       - "8883:8883"            # mTLS MQTT (ESP32 via host.wokwi.internal, host tools)
+    # Bind-mounted files look world-readable/writable on Windows and macOS (and are owned by root
+    # on Linux); Mosquitto 2.x refuses or warns about that. So config + broker key are copied into a
+    # private directory owned by the mosquitto user with 0600 permissions before the broker starts.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /run/mq/pki/servers
+        cp /config-src/mosquitto.conf /config-src/acl /run/mq/
+        cp /pki/ca.crt /pki/crl.pem /run/mq/pki/
+        cp /pki/servers/broker.crt /pki/servers/broker.key /run/mq/pki/servers/
+        tr -d '\r' < /config-src/acl > /run/mq/acl
+        tr -d '\r' < /config-src/mosquitto.conf > /run/mq/mosquitto.conf
+        chown -R mosquitto:mosquitto /run/mq /mosquitto/data
+        chmod 700 /run/mq /run/mq/pki /run/mq/pki/servers
+        chmod 600 /run/mq/acl /run/mq/mosquitto.conf /run/mq/pki/*.pem /run/mq/pki/*.crt /run/mq/pki/servers/*
+        exec /usr/sbin/mosquitto -c /run/mq/mosquitto.conf
     volumes:
-      - ./broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - ./broker/acl:/mosquitto/config/acl:ro
+      - ./broker:/config-src:ro
       - ./pki/out:/pki:ro
       - mosquitto-data:/mosquitto/data
     healthcheck:
