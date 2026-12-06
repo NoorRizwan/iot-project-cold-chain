@@ -1,0 +1,13 @@
+[project]
+name = "coldchain-sim"
+version = "1.0.0"
+description = "Simulated refrigerated-van fleet (MQTT v5 over mTLS) for SE461T SP-01"
+requires-python = ">=3.12"
+dependencies = ["paho-mqtt==2.2.0"]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

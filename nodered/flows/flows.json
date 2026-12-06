@@ -1,0 +1,842 @@
+[
+  {
+    "id": "tab_ingest",
+    "type": "tab",
+    "label": "1 \u00b7 Telemetry ingestion",
+    "disabled": false,
+    "info": "mTLS MQTT (QoS1) -> schema guard -> GDPR pseudonymisation -> batched line protocol -> InfluxDB 3 Core"
+  },
+  {
+    "id": "tab_alerts",
+    "type": "tab",
+    "label": "2 \u00b7 Alerts & escalation",
+    "disabled": false,
+    "info": "FSM transitions (QoS2), LWT presence, tiered escalation engine, notifications"
+  },
+  {
+    "id": "tab_api",
+    "type": "tab",
+    "label": "3 \u00b7 Operator API & audit",
+    "disabled": false,
+    "info": "Authenticated command API (X-API-Key) with immutable audit log; Grafana webhook; OTA events"
+  },
+  {
+    "id": "tls_nodered",
+    "type": "tls-config",
+    "name": "nodered mTLS identity",
+    "cert": "/pki/services/nodered.crt",
+    "key": "/pki/services/nodered.key",
+    "ca": "/pki/ca.crt",
+    "certname": "",
+    "keyname": "",
+    "caname": "",
+    "servername": "mosquitto",
+    "verifyservercert": true,
+    "alpnprotocol": ""
+  },
+  {
+    "id": "broker_mtls",
+    "type": "mqtt-broker",
+    "name": "mosquitto:8883 (mTLS, MQTT 5)",
+    "broker": "mosquitto",
+    "port": "8883",
+    "tls": "tls_nodered",
+    "clientid": "nodered",
+    "autoConnect": true,
+    "usetls": true,
+    "protocolVersion": "5",
+    "keepalive": "30",
+    "cleansession": false,
+    "autoUnsubscribe": true,
+    "sessionExpiry": "3600",
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthRetain": "false",
+    "birthPayload": "",
+    "birthMsg": {},
+    "closeTopic": "",
+    "closeQos": "0",
+    "closeRetain": "false",
+    "closePayload": "",
+    "closeMsg": {},
+    "willTopic": "",
+    "willQos": "0",
+    "willRetain": "false",
+    "willPayload": "",
+    "willMsg": {},
+    "userProps": ""
+  },
+  {
+    "id": "c1",
+    "type": "comment",
+    "z": "tab_ingest",
+    "name": "Telemetry pipeline",
+    "info": "Each van publishes JSON telemetry (QoS 1). The function validates the payload against the authenticated topic, pseudonymises the driver id with HMAC-SHA256 and coarsens GPS (GDPR data minimisation), computes end-to-end latency and converts to InfluxDB line protocol. Rows are batched (200 rows or 1 s) before the HTTP write.",
+    "x": 160,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "in_tel",
+    "type": "mqtt in",
+    "z": "tab_ingest",
+    "name": "telemetry (QoS1)",
+    "topic": "coldchain/v1/+/telemetry",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "broker_mtls",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 150,
+    "y": 100,
+    "wires": [
+      [
+        "f_ingest"
+      ]
+    ]
+  },
+  {
+    "id": "f_ingest",
+    "type": "function",
+    "z": "tab_ingest",
+    "name": "validate + GDPR + line protocol",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Validate telemetry, apply GDPR data minimisation, emit one line-protocol row.\nconst p = msg.payload;\nconst dev = (msg.topic.split('/')[2] || '');\nif (typeof p !== 'object' || p === null || p.device !== dev || typeof p.ts !== 'number' || (typeof p.temp_c !== 'number' && p.temp_c !== null)) {\n  node.warn(`rejected malformed telemetry on ${msg.topic}`);\n  return null;   // schema guard: device id in payload must match the authenticated topic\n}\n// GDPR Art.5(1)(c)/Art.25: pseudonymise driver id (keyed HMAC), coarsen GPS to ~1.1 km\nconst crypto = global.get('crypto');\nconst driverPid = p.driver_id\n  ? crypto.createHmac('sha256', env.get('GDPR_PSEUDONYM_KEY')).update(String(p.driver_id)).digest('hex').slice(0, 16)\n  : undefined;\nconst round2 = v => (typeof v === 'number') ? Math.round(v * 100) / 100 : undefined;\nconst now = Date.now();\n// Devices without a synced clock (SNTP pending) send ts=0: fall back to arrival time\nconst clockOk = p.ts > 1.6e12;\nconst ts = clockOk ? p.ts : now;\nconst latency = (p.buffered || !clockOk) ? undefined : Math.max(0, now - p.ts);\nmsg.payload = lp('telemetry',\n  { device: dev, state: p.state, reason: p.reason, anomaly: p.anomaly, driver_pid: driverPid, fw: p.fw },\n  { temp_c: p.temp_c, hum_pct: p.hum_pct, door: !!p.door, compressor: !!p.compressor,\n    vib_rms: p.vib_rms, anomaly_score: p.anomaly_score, lat: round2(p.lat), lon: round2(p.lon),\n    seq: Number.isInteger(p.seq) ? p.seq : undefined, buffered: !!p.buffered,\n    buf_depth: Number.isInteger(p.buf_depth) ? p.buf_depth : undefined,\n    e2e_latency_ms: latency === undefined ? undefined : Math.round(latency),\n    infer_us: Number.isInteger(p.infer_us) ? p.infer_us : undefined },\n  ts);\nif (!msg.payload) return null;\nmsg.topic = 'coldchain';\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 100,
+    "wires": [
+      [
+        "j_batch"
+      ]
+    ]
+  },
+  {
+    "id": "link_in_write",
+    "type": "link in",
+    "z": "tab_ingest",
+    "name": "to InfluxDB (coldchain)",
+    "links": [
+      "lo_coldchain2"
+    ],
+    "x": 395,
+    "y": 160,
+    "wires": [
+      [
+        "j_batch"
+      ]
+    ]
+  },
+  {
+    "id": "j_batch",
+    "type": "join",
+    "z": "tab_ingest",
+    "name": "batch 200 rows / 1 s",
+    "mode": "custom",
+    "build": "string",
+    "property": "payload",
+    "propertyType": "msg",
+    "key": "topic",
+    "joiner": "\\n",
+    "joinerType": "str",
+    "useparts": false,
+    "accumulate": false,
+    "timeout": "1",
+    "count": "200",
+    "reduceRight": false,
+    "reduceExp": "",
+    "reduceInit": "",
+    "reduceInitType": "",
+    "reduceFixup": "",
+    "x": 640,
+    "y": 120,
+    "wires": [
+      [
+        "f_writeprep"
+      ]
+    ]
+  },
+  {
+    "id": "f_writeprep",
+    "type": "function",
+    "z": "tab_ingest",
+    "name": "InfluxDB v3 write request",
+    "func": "\n// Batch of line-protocol rows -> InfluxDB 3 Core HTTP write API (v3)\nconst db = msg.db || 'coldchain';\nmsg.url = `http://influxdb3:8181/api/v3/write_lp?db=${db}&precision=millisecond`;\nmsg.method = 'POST';\nmsg.headers = { 'Authorization': 'Bearer ' + env.get('INFLUX_TOKEN'), 'Content-Type': 'text/plain; charset=utf-8' };\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 860,
+    "y": 120,
+    "wires": [
+      [
+        "http_write"
+      ]
+    ]
+  },
+  {
+    "id": "http_write",
+    "type": "http request",
+    "z": "tab_ingest",
+    "name": "POST /api/v3/write_lp",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": true,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 1080,
+    "y": 120,
+    "wires": [
+      [
+        "f_writeres"
+      ]
+    ]
+  },
+  {
+    "id": "f_writeres",
+    "type": "function",
+    "z": "tab_ingest",
+    "name": "check write result",
+    "func": "\nif (msg.statusCode >= 300) {\n  node.status({fill:'red', shape:'dot', text:`HTTP ${msg.statusCode}`});\n  node.error(`InfluxDB write failed ${msg.statusCode}: ${msg.payload}`, msg);\n  return null;\n}\nconst n = (context.get('n') || 0) + 1; context.set('n', n);\nnode.status({fill:'green', shape:'dot', text:`batches ok: ${n}`});\nreturn null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1290,
+    "y": 120,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "link_in_audit",
+    "type": "link in",
+    "z": "tab_ingest",
+    "name": "to InfluxDB (audit)",
+    "links": [
+      "lo_audit"
+    ],
+    "x": 395,
+    "y": 240,
+    "wires": [
+      [
+        "j_audit"
+      ]
+    ]
+  },
+  {
+    "id": "j_audit",
+    "type": "join",
+    "z": "tab_ingest",
+    "name": "batch audit rows",
+    "mode": "custom",
+    "build": "string",
+    "property": "payload",
+    "propertyType": "msg",
+    "key": "topic",
+    "joiner": "\\n",
+    "joinerType": "str",
+    "useparts": false,
+    "accumulate": false,
+    "timeout": "1",
+    "count": "200",
+    "reduceRight": false,
+    "reduceExp": "",
+    "reduceInit": "",
+    "reduceInitType": "",
+    "reduceFixup": "",
+    "x": 640,
+    "y": 240,
+    "wires": [
+      [
+        "f_auditdb"
+      ]
+    ]
+  },
+  {
+    "id": "f_auditdb",
+    "type": "function",
+    "z": "tab_ingest",
+    "name": "target audit DB",
+    "func": "msg.db = 'audit';\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 850,
+    "y": 240,
+    "wires": [
+      [
+        "f_writeprep"
+      ]
+    ]
+  },
+  {
+    "id": "catch1",
+    "type": "catch",
+    "z": "tab_ingest",
+    "name": "errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 140,
+    "y": 320,
+    "wires": [
+      [
+        "dbg_err1"
+      ]
+    ]
+  },
+  {
+    "id": "dbg_err1",
+    "type": "debug",
+    "z": "tab_ingest",
+    "name": "pipeline errors",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": true,
+    "complete": "error",
+    "targetType": "msg",
+    "statusVal": "statusCode",
+    "statusType": "msg",
+    "x": 340,
+    "y": 320,
+    "wires": []
+  },
+  {
+    "id": "c2",
+    "type": "comment",
+    "z": "tab_alerts",
+    "name": "Escalation engine",
+    "info": "BREACH transitions and LWT offline events open incidents. Unacknowledged incidents escalate: tier 1 on-call dispatcher -> tier 2 QA manager (60 s) -> tier 3 responsible pharmacist (180 s). Acknowledge with POST /api/ack/:device. Notifications are published to coldchain/ops/notifications (live dashboard) and stored in InfluxDB.",
+    "x": 160,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "in_alert",
+    "type": "mqtt in",
+    "z": "tab_alerts",
+    "name": "alerts (QoS2)",
+    "topic": "coldchain/v1/+/alert",
+    "qos": "2",
+    "datatype": "json",
+    "broker": "broker_mtls",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 140,
+    "y": 100,
+    "wires": [
+      [
+        "f_alert"
+      ]
+    ]
+  },
+  {
+    "id": "f_alert",
+    "type": "function",
+    "z": "tab_alerts",
+    "name": "persist + open/close incident",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Persist FSM transition (QoS 2, exactly-once) and drive the escalation engine.\nconst p = msg.payload;\nconst dev = msg.topic.split('/')[2];\nif (!p || p.device !== dev || !p.to) return [null, null];\nconst row = { payload: lp('alerts', { device: dev, from: p.from, to: p.to, reason: p.reason },\n                         { temp_c: p.temp_c, seq: p.seq }, p.ts > 1.6e12 ? p.ts : Date.now()), topic: 'coldchain' };\nconst incidents = global.get('incidents') || {};\nlet event = null;\nif (p.to === 'BREACH') {\n  if (!incidents[dev]) {\n    incidents[dev] = { device: dev, reason: p.reason, opened: Date.now(), tier: 1, acked: false };\n    event = { kind: 'INCIDENT_OPENED', tier: 1, device: dev, reason: p.reason,\n              message: `${dev}: cold-chain BREACH (${p.reason}) at ${p.temp_c} C - notifying on-call dispatcher` };\n  }\n} else if ((p.to === 'NORMAL' || p.to === 'RECOVERY') && incidents[dev] && incidents[dev].reason !== 'DEVICE_OFFLINE') {\n  if (p.to === 'NORMAL') {\n    const dur = Math.round((Date.now() - incidents[dev].opened) / 1000);\n    event = { kind: 'INCIDENT_CLOSED', tier: incidents[dev].tier, device: dev, reason: p.reason,\n              message: `${dev}: recovered to NORMAL after ${dur}s` };\n    delete incidents[dev];\n  }\n}\nglobal.set('incidents', incidents);\nreturn [row, event ? { payload: event } : null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 100,
+    "wires": [
+      [
+        "lo_coldchain2"
+      ],
+      [
+        "f_notify"
+      ]
+    ]
+  },
+  {
+    "id": "in_status",
+    "type": "mqtt in",
+    "z": "tab_alerts",
+    "name": "status / LWT",
+    "topic": "coldchain/v1/+/status",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "broker_mtls",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 140,
+    "y": 180,
+    "wires": [
+      [
+        "f_status"
+      ]
+    ]
+  },
+  {
+    "id": "f_status",
+    "type": "function",
+    "z": "tab_alerts",
+    "name": "presence + offline incident",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Device presence (retained status + Last Will & Testament)\nconst p = msg.payload || {};\nconst dev = msg.topic.split('/')[2];\nconst row = { payload: lp('device_status', { device: dev, reason: p.reason || 'birth' },\n                         { online: !!p.online, fw: p.fw }, Date.now()), topic: 'coldchain' };\nconst incidents = global.get('incidents') || {};\nlet event = null;\nif (p.online === false && p.reason === 'lwt' && !incidents[dev]) {\n  incidents[dev] = { device: dev, reason: 'DEVICE_OFFLINE', opened: Date.now(), tier: 1, acked: false };\n  event = { kind: 'INCIDENT_OPENED', tier: 1, device: dev, reason: 'DEVICE_OFFLINE',\n            message: `${dev}: connection lost (LWT) - telemetry blind spot, device buffering locally` };\n} else if (p.online === true && incidents[dev] && incidents[dev].reason === 'DEVICE_OFFLINE') {\n  const dur = Math.round((Date.now() - incidents[dev].opened) / 1000);\n  event = { kind: 'INCIDENT_CLOSED', tier: 1, device: dev, reason: 'DEVICE_ONLINE',\n            message: `${dev}: back online after ${dur}s, replaying buffer` };\n  delete incidents[dev];\n}\nglobal.set('incidents', incidents);\nreturn [row, event ? { payload: event } : null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 180,
+    "wires": [
+      [
+        "lo_coldchain2"
+      ],
+      [
+        "f_notify"
+      ]
+    ]
+  },
+  {
+    "id": "inj_esc",
+    "type": "inject",
+    "z": "tab_alerts",
+    "name": "every 10 s",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "10",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "5",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 150,
+    "y": 260,
+    "wires": [
+      [
+        "f_escalate"
+      ]
+    ]
+  },
+  {
+    "id": "f_escalate",
+    "type": "function",
+    "z": "tab_alerts",
+    "name": "escalate unacked incidents",
+    "func": "\n// Runs every 10 s: escalate unacknowledged incidents\n// Tier 1 on-call dispatcher -> Tier 2 QA manager -> Tier 3 responsible pharmacist (regulatory)\nconst T2 = Number(env.get('ESCALATE_T2_S') || 60) * 1000;\nconst T3 = Number(env.get('ESCALATE_T3_S') || 180) * 1000;\nconst names = {2: 'QA manager', 3: 'responsible pharmacist (regulatory notification)'};\nconst incidents = global.get('incidents') || {};\nconst out = [];\nfor (const inc of Object.values(incidents)) {\n  if (inc.acked) continue;\n  const age = Date.now() - inc.opened;\n  const target = age >= T3 ? 3 : age >= T2 ? 2 : 1;\n  if (target > inc.tier) {\n    inc.tier = target;\n    out.push({ payload: { kind: 'ESCALATED', tier: target, device: inc.device, reason: inc.reason,\n      message: `${inc.device}: ${inc.reason} unacknowledged for ${Math.round(age/1000)}s - escalated to ${names[target]}` } });\n  }\n}\nglobal.set('incidents', incidents);\nnode.status({ fill: Object.keys(incidents).length ? 'red' : 'green', shape: 'dot',\n              text: `open incidents: ${Object.keys(incidents).length}` });\nreturn [out];\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 260,
+    "wires": [
+      [
+        "f_notify"
+      ]
+    ]
+  },
+  {
+    "id": "f_notify",
+    "type": "function",
+    "z": "tab_alerts",
+    "name": "notification fan-out",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Fan-out of incident events: MQTT (live dashboard) + InfluxDB (notification history)\nconst e = msg.payload; e.ts = Date.now();\nconst mq = { topic: 'coldchain/ops/notifications', payload: JSON.stringify(e), qos: 1, retain: false };\nconst row = { topic: 'coldchain', payload: lp('notifications', { device: e.device, kind: e.kind, tier: String(e.tier), reason: e.reason },\n                                     { message: e.message }, e.ts) };\nnode.warn(`[NOTIFY tier ${e.tier}] ${e.message}`);\nreturn [mq, row];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 680,
+    "y": 180,
+    "wires": [
+      [
+        "mqtt_out_ops"
+      ],
+      [
+        "lo_coldchain2"
+      ]
+    ]
+  },
+  {
+    "id": "mqtt_out_ops",
+    "type": "mqtt out",
+    "z": "tab_alerts",
+    "name": "ops notifications",
+    "topic": "",
+    "qos": "",
+    "retain": "",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "broker_mtls",
+    "x": 920,
+    "y": 160,
+    "wires": []
+  },
+  {
+    "id": "lo_coldchain2",
+    "type": "link out",
+    "z": "tab_alerts",
+    "name": "to InfluxDB (coldchain)",
+    "mode": "link",
+    "links": [
+      "link_in_write"
+    ],
+    "x": 905,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "in_ota",
+    "type": "mqtt in",
+    "z": "tab_alerts",
+    "name": "OTA status",
+    "topic": "coldchain/v1/+/ota/status",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "broker_mtls",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 140,
+    "y": 340,
+    "wires": [
+      [
+        "f_ota"
+      ]
+    ]
+  },
+  {
+    "id": "f_ota",
+    "type": "function",
+    "z": "tab_alerts",
+    "name": "OTA event -> line protocol",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\nconst p = msg.payload || {};\nconst dev = msg.topic.split('/')[2];\nmsg.payload = lp('ota_events', { device: dev, phase: p.phase || 'unknown' },\n                 { version: p.version || '', detail: p.detail || '', running: p.running || '' }, Date.now());\nmsg.topic = 'coldchain';\nreturn msg.payload ? msg : null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 340,
+    "wires": [
+      [
+        "lo_coldchain2"
+      ]
+    ]
+  },
+  {
+    "id": "c3",
+    "type": "comment",
+    "z": "tab_api",
+    "name": "Operator API",
+    "info": "POST /api/cmd/:device {cmd, args, actor}  (cmd: ack | reboot | repair | setpoint)\nPOST /api/ack/:device {actor}\nGET  /api/incidents\nHeader X-API-Key: contents of secrets/ops_api_key.txt\nEvery command is written to the 'audit' database (365-day retention).",
+    "x": 140,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "http_cmd",
+    "type": "http in",
+    "z": "tab_api",
+    "name": "",
+    "url": "/api/cmd/:device",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 150,
+    "y": 100,
+    "wires": [
+      [
+        "f_auth_cmd"
+      ]
+    ]
+  },
+  {
+    "id": "http_ack",
+    "type": "http in",
+    "z": "tab_api",
+    "name": "",
+    "url": "/api/ack/:device",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 150,
+    "y": 160,
+    "wires": [
+      [
+        "f_auth_ack"
+      ]
+    ]
+  },
+  {
+    "id": "f_auth_cmd",
+    "type": "function",
+    "z": "tab_api",
+    "name": "API-key guard",
+    "func": "\n// API-key guard for operator endpoints (key generated by the setup container)\nconst key = msg.req.get('x-api-key') || '';\nconst expected = env.get('OPS_API_KEY');\nconst crypto = global.get('crypto');\nconst a = Buffer.from(key), b = Buffer.from(expected);\nconst ok = a.length === b.length && crypto.timingSafeEqual(a, b);\nif (!ok) { msg.statusCode = 401; msg.payload = { error: 'invalid or missing X-API-Key' }; return [null, msg]; }\nif (!/^van-\\d{2}$/.test(msg.req.params.device || '')) { msg.statusCode = 400; msg.payload = { error: 'bad device id' }; return [null, msg]; }\nreturn [msg, null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 100,
+    "wires": [
+      [
+        "f_cmd"
+      ],
+      [
+        "http_resp"
+      ]
+    ]
+  },
+  {
+    "id": "f_auth_ack",
+    "type": "function",
+    "z": "tab_api",
+    "name": "API-key guard",
+    "func": "\n// API-key guard for operator endpoints (key generated by the setup container)\nconst key = msg.req.get('x-api-key') || '';\nconst expected = env.get('OPS_API_KEY');\nconst crypto = global.get('crypto');\nconst a = Buffer.from(key), b = Buffer.from(expected);\nconst ok = a.length === b.length && crypto.timingSafeEqual(a, b);\nif (!ok) { msg.statusCode = 401; msg.payload = { error: 'invalid or missing X-API-Key' }; return [null, msg]; }\nif (!/^van-\\d{2}$/.test(msg.req.params.device || '')) { msg.statusCode = 400; msg.payload = { error: 'bad device id' }; return [null, msg]; }\nreturn [msg, null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 160,
+    "wires": [
+      [
+        "f_ack"
+      ],
+      [
+        "http_resp"
+      ]
+    ]
+  },
+  {
+    "id": "f_ack",
+    "type": "function",
+    "z": "tab_api",
+    "name": "ack = cmd/ack",
+    "func": "\nmsg.cmdOverride = 'ack';\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 160,
+    "wires": [
+      [
+        "f_cmd"
+      ]
+    ]
+  },
+  {
+    "id": "f_cmd",
+    "type": "function",
+    "z": "tab_api",
+    "name": "publish command + audit",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Operator command -> device (QoS 1) + immutable audit record\nconst dev = msg.req.params.device;\nconst allowed = ['ack', 'reboot', 'repair', 'setpoint'];\nconst body = (typeof msg.payload === 'object' && msg.payload) ? msg.payload : {};\nconst cmd = msg.cmdOverride || body.cmd;\nif (!allowed.includes(cmd)) { msg.statusCode = 400; msg.payload = { error: `cmd must be one of ${allowed}` }; return [null, null, msg]; }\nconst actor = String(body.actor || 'operator').slice(0, 32);\nconst args = body.args || {};\nif (cmd === 'ack') {\n  const incidents = global.get('incidents') || {};\n  if (incidents[dev]) { incidents[dev].acked = true; incidents[dev].ackedBy = actor; global.set('incidents', incidents); }\n}\nconst out = { topic: `coldchain/v1/${dev}/cmd/${cmd}`, qos: 1, retain: false,\n              payload: JSON.stringify({ ...args, by: actor, ts: Date.now() }) };\nconst audit = { topic: 'audit', db: 'audit', payload: lp('audit', { actor, action: `cmd/${cmd}`, device: dev },\n                 { detail: JSON.stringify(args), source_ip: msg.req.ip || '' }, Date.now()) };\nmsg.statusCode = 202; msg.payload = { status: 'sent', device: dev, cmd };\nreturn [out, audit, msg];\n",
+    "outputs": 3,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 760,
+    "y": 120,
+    "wires": [
+      [
+        "mqtt_out_cmd"
+      ],
+      [
+        "lo_audit"
+      ],
+      [
+        "http_resp"
+      ]
+    ]
+  },
+  {
+    "id": "mqtt_out_cmd",
+    "type": "mqtt out",
+    "z": "tab_api",
+    "name": "device command",
+    "topic": "",
+    "qos": "",
+    "retain": "",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "broker_mtls",
+    "x": 1010,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "lo_audit",
+    "type": "link out",
+    "z": "tab_api",
+    "name": "to InfluxDB (audit)",
+    "mode": "link",
+    "links": [
+      "link_in_audit"
+    ],
+    "x": 1005,
+    "y": 130,
+    "wires": []
+  },
+  {
+    "id": "http_resp",
+    "type": "http response",
+    "z": "tab_api",
+    "name": "",
+    "statusCode": "",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "x": 1010,
+    "y": 200,
+    "wires": []
+  },
+  {
+    "id": "http_inc",
+    "type": "http in",
+    "z": "tab_api",
+    "name": "",
+    "url": "/api/incidents",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 140,
+    "y": 260,
+    "wires": [
+      [
+        "f_auth_inc"
+      ]
+    ]
+  },
+  {
+    "id": "f_auth_inc",
+    "type": "function",
+    "z": "tab_api",
+    "name": "API-key guard",
+    "func": "\n// API-key guard for operator endpoints (key generated by the setup container)\nconst key = msg.req.get('x-api-key') || '';\nconst expected = env.get('OPS_API_KEY');\nconst crypto = global.get('crypto');\nconst a = Buffer.from(key), b = Buffer.from(expected);\nconst ok = a.length === b.length && crypto.timingSafeEqual(a, b);\nif (!ok) { msg.statusCode = 401; msg.payload = { error: 'invalid or missing X-API-Key' }; return [null, msg]; }\nreturn [msg, null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 260,
+    "wires": [
+      [
+        "f_inc"
+      ],
+      [
+        "http_resp"
+      ]
+    ]
+  },
+  {
+    "id": "f_inc",
+    "type": "function",
+    "z": "tab_api",
+    "name": "list open incidents",
+    "func": "\nmsg.payload = Object.values(global.get('incidents') || {});\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 600,
+    "y": 260,
+    "wires": [
+      [
+        "http_resp"
+      ]
+    ]
+  },
+  {
+    "id": "http_graf",
+    "type": "http in",
+    "z": "tab_api",
+    "name": "Grafana webhook",
+    "url": "/api/grafana-webhook",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 160,
+    "y": 340,
+    "wires": [
+      [
+        "f_graf"
+      ]
+    ]
+  },
+  {
+    "id": "f_graf",
+    "type": "function",
+    "z": "tab_api",
+    "name": "Grafana alert -> audit",
+    "func": "\n// ---- InfluxDB line-protocol helpers ----\nconst escTag = v => String(v).replace(/[,= \\\\]/g, m => '\\\\' + m);\nconst escMeas = v => String(v).replace(/[, \\\\]/g, m => '\\\\' + m);\n// Integer columns are declared explicitly: JSON cannot distinguish 61 from 61.0, and InfluxDB\n// column types are fixed after the first write.\nconst INT_FIELDS = new Set(['seq', 'buf_depth', 'e2e_latency_ms', 'infer_us']);\nconst fieldVal = (v, k) => {\n  if (typeof v === 'boolean') return v ? 'true' : 'false';\n  if (typeof v === 'number' && INT_FIELDS.has(k)) return Number.isFinite(v) ? Math.round(v) + 'i' : null;\n  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;\n  return '\"' + String(v).replace(/[\"\\\\]/g, m => '\\\\' + m) + '\"';\n};\nconst lp = (meas, tags, fields, tsMs) => {\n  const t = Object.entries(tags).filter(([,v]) => v !== undefined && v !== null && v !== '')\n            .map(([k,v]) => `${escTag(k)}=${escTag(v)}`).join(',');\n  const f = Object.entries(fields).map(([k,v]) => [k, v === undefined || v === null ? null : fieldVal(v, k)])\n            .filter(([,v]) => v !== null).map(([k,v]) => `${escTag(k)}=${v}`).join(',');\n  if (!f) return null;\n  return `${escMeas(meas)}${t ? ',' + t : ''} ${f} ${Math.round(tsMs)}`;\n};\n\n// Grafana unified alerting contact point (webhook) -> audit + notification fan-out\nconst auth = msg.req.get('authorization') || '';\nif (auth !== 'Bearer ' + env.get('OPS_API_KEY')) { msg.statusCode = 401; return [null, { ...msg, payload: { error: 'unauthorized' } }]; }\nconst b = msg.payload || {};\nconst alerts = Array.isArray(b.alerts) ? b.alerts : [];\nconst rows = alerts.map(a => lp('audit', { actor: 'grafana', action: `alert/${a.status}`, device: (a.labels && a.labels.device) || 'fleet' },\n  { detail: `${(a.labels && a.labels.alertname) || ''}: ${(a.annotations && a.annotations.summary) || ''}`, source_ip: msg.req.ip || '' }, Date.now()))\n  .filter(Boolean);\nmsg.statusCode = 200;\nconst resp = { ...msg, payload: { received: alerts.length } };\nreturn [rows.length ? { topic: 'audit', db: 'audit', payload: rows.join('\\n') } : null, resp];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 340,
+    "wires": [
+      [
+        "lo_audit"
+      ],
+      [
+        "http_resp"
+      ]
+    ]
+  }
+]

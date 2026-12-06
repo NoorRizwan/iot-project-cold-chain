@@ -1,0 +1,65 @@
+{
+  "float32_accuracy": 0.9791666865348816,
+  "int8_accuracy": 0.9791666666666666,
+  "model_bytes": 3672,
+  "classes": [
+    "normal",
+    "imbalance",
+    "bearing_wear"
+  ],
+  "features": [
+    "rms",
+    "peak",
+    "crest",
+    "kurtosis",
+    "amp_1x",
+    "amp_2x",
+    "amp_bpfo",
+    "hf_rms"
+  ],
+  "confusion_matrix": [
+    [
+      391,
+      8,
+      1
+    ],
+    [
+      8,
+      392,
+      0
+    ],
+    [
+      8,
+      0,
+      392
+    ]
+  ],
+  "train_samples": 4500,
+  "test_samples": 1200,
+  "input_quant": [
+    0.02795298770070076,
+    -54
+  ],
+  "output_quant": [
+    0.00390625,
+    -128
+  ],
+  "firmware_signal_accuracy": 0.9775,
+  "firmware_signal_confusion_matrix": [
+    [
+      396,
+      3,
+      1
+    ],
+    [
+      10,
+      390,
+      0
+    ],
+    [
+      13,
+      0,
+      387
+    ]
+  ]
+}

@@ -1,0 +1,32 @@
+# Generated secrets & PKI — created by the `setup` container, never committed
+secrets/*
+!secrets/.gitkeep
+pki/out/
+
+# Build output
+firmware/.pio/
+firmware/.vscode/
+.pio/
+ota/www/*
+!ota/www/.gitkeep
+ml/out/cpp_features.csv
+ml/out/model_int8.tflite
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# LaTeX build files (Overleaf builds the PDF)
+report/*.aux
+report/*.log
+report/*.out
+report/*.bbl
+report/*.blg
+report/*.synctex.gz

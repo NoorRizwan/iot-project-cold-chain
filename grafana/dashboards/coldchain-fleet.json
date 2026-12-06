@@ -1,0 +1,963 @@
+{
+  "uid": "sp01-coldchain",
+  "title": "SP-01 \u00b7 Cold-Chain Fleet Operations",
+  "tags": [
+    "coldchain",
+    "SE461T"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Vans online",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS online FROM (SELECT device, last_value(online ORDER BY time) AS o FROM device_status GROUP BY device) WHERE o = true",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Vans in BREACH now",
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS breach FROM (SELECT device, last_value(state ORDER BY time) AS s FROM telemetry WHERE time > now() - interval '5 minutes' GROUP BY device) WHERE s = 'BREACH'",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Compressor anomalies (TinyML)",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS anomalies FROM (SELECT device, last_value(anomaly ORDER BY time) AS a FROM telemetry WHERE time > now() - interval '5 minutes' GROUP BY device) WHERE a <> 'normal'",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "E2E latency p95 (ms, 5 min)",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT approx_percentile_cont(e2e_latency_ms, 0.95) AS p95 FROM telemetry WHERE time > now() - interval '5 minutes'",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 500
+              },
+              {
+                "color": "red",
+                "value": 2000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Buffered msgs replayed (1 h)",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS replayed FROM telemetry WHERE buffered = true AND time > now() - interval '1 hour'",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Messages ingested (1 h)",
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS msgs FROM telemetry WHERE time > now() - interval '1 hour'",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Fleet status (live)",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT device, last_value(state ORDER BY time) AS state, last_value(reason ORDER BY time) AS reason, round(last_value(temp_c ORDER BY time), 2) AS temp_c, round(last_value(hum_pct ORDER BY time), 1) AS hum_pct, last_value(door ORDER BY time) AS door_open, last_value(compressor ORDER BY time) AS compressor, last_value(anomaly ORDER BY time) AS vibration, round(last_value(anomaly_score ORDER BY time), 2) AS anomaly_score, last_value(fw ORDER BY time) AS firmware, max(time) AS last_seen FROM telemetry WHERE time > now() - interval '5 minutes' GROUP BY device ORDER BY device",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "state"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "NORMAL": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "NORMAL"
+                      },
+                      "PRE_ALERT": {
+                        "color": "yellow",
+                        "index": 1,
+                        "text": "PRE-ALERT"
+                      },
+                      "BREACH": {
+                        "color": "red",
+                        "index": 2,
+                        "text": "BREACH"
+                      },
+                      "RECOVERY": {
+                        "color": "blue",
+                        "index": 3,
+                        "text": "RECOVERY"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "temp_c"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 2
+                    },
+                    {
+                      "color": "red",
+                      "value": 8
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "anomaly_score"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Compartment temperature per van (WHO 2\u20138 \u00b0C band)",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 16,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, temp_c FROM telemetry WHERE $__timeFilter(time) ORDER BY time",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "device"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "lineWidth": 2,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "transparent",
+                "value": 2
+              },
+              {
+                "color": "red",
+                "value": 8
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "state-timeline",
+      "title": "Safety FSM state per van",
+      "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 8,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, state FROM telemetry WHERE $__timeFilter(time) ORDER BY time",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "device"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "NORMAL": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "NORMAL"
+                },
+                "PRE_ALERT": {
+                  "color": "yellow",
+                  "index": 1,
+                  "text": "PRE-ALERT"
+                },
+                "BREACH": {
+                  "color": "red",
+                  "index": 2,
+                  "text": "BREACH"
+                },
+                "RECOVERY": {
+                  "color": "blue",
+                  "index": 3,
+                  "text": "RECOVERY"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Compressor vibration anomaly score (on-device TinyML)",
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, anomaly_score FROM telemetry WHERE $__timeFilter(time) ORDER BY time",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "device"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.6
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "End-to-end latency device \u2192 InfluxDB (ms)",
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT date_bin(interval '30 seconds', time) AS time, avg(e2e_latency_ms) AS mean, approx_percentile_cont(e2e_latency_ms, 0.95) AS p95, max(e2e_latency_ms) AS max FROM telemetry WHERE $__timeFilter(time) GROUP BY 1 ORDER BY 1",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "FSM transitions (QoS 2 alerts)",
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, \"from\", \"to\", reason, temp_c FROM alerts WHERE $__timeFilter(time) ORDER BY time DESC LIMIT 100",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "to"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "NORMAL": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "NORMAL"
+                      },
+                      "PRE_ALERT": {
+                        "color": "yellow",
+                        "index": 1,
+                        "text": "PRE-ALERT"
+                      },
+                      "BREACH": {
+                        "color": "red",
+                        "index": 2,
+                        "text": "BREACH"
+                      },
+                      "RECOVERY": {
+                        "color": "blue",
+                        "index": 3,
+                        "text": "RECOVERY"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Incident notifications & escalations",
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, kind, tier, message FROM notifications WHERE $__timeFilter(time) ORDER BY time DESC LIMIT 100",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tier"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 50
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Audit log (operator commands, GDPR accountability Art. 5(2))",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-audit"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-audit"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, actor, action, device, detail, source_ip FROM audit WHERE $__timeFilter(time) ORDER BY time DESC LIMIT 100",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "table",
+      "title": "OTA update events",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-coldchain"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-coldchain"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, device, phase, version, running, detail FROM ota_events WHERE $__timeFilter(time) ORDER BY time DESC LIMIT 100",
+          "format": "table",
+          "dataset": "iox",
+          "table": ""
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,636 @@
+% SE461T Internet of Things — SP-01 semester project report (IEEE conference format)
+% Upload the whole report/ folder to Overleaf (Menu -> Compiler: pdfLaTeX).
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,automata}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{Zero-Trust Cold-Chain Monitoring for Vaccine Logistics:\\
+An End-to-End Simulated IoT Platform with On-Device TinyML,\\ mTLS and Signed A/B OTA Updates}
+
+\author{
+\IEEEauthorblockN{Noor Rizwan (BSSE23042), Tehreem (BSSE23086), Abdullah (BSSE23070), Menahil (BSSE23071)}
+\IEEEauthorblockA{Department of Computer \& Software Engineering, Information Technology University, Lahore, Pakistan\\
+SE461T Internet of Things, Fall 2026 --- Semester Project SP-01 (Instructor: Dr.\ Bilal Ashfaq Ahmed)}
+}
+
+\maketitle
+
+\begin{abstract}
+Vaccines lose potency when they leave the 2--8\,\textdegree C band, yet refrigerated transport in
+Pakistan faces 40\,\textdegree C+ ambient temperatures and patchy cellular coverage. We present a fully
+reproducible, simulation-first IoT platform for cold-chain vans that integrates every layer of the SE461T
+syllabus. ESP32 nodes (Wokwi) run FreeRTOS tasks over a hardware abstraction layer (HAL), a deterministic
+four-state safety finite-state machine (FSM) and an int8 TensorFlow Lite Micro model that classifies
+compressor vibration (97.75\,\% accuracy on firmware-generated signals, 3.6\,kB model). Telemetry flows over
+MQTT with mutual TLS (X.509, ECDSA P-256) into a one-command Docker stack (Mosquitto~2.1.4, Node-RED~5,
+InfluxDB~3 Core, Grafana~13, a FastAPI WebSocket UI) with GDPR-oriented pseudonymisation, tiered escalation
+and an audit trail. Firmware is updated through signed A/B over-the-air (OTA) updates with anti-downgrade
+and automatic rollback, and every commit is verified by a GitHub Actions pipeline with mocked-sensor unit
+tests and a full-stack end-to-end test. Experiments with abrupt link interruptions show that QoS~1 with a
+persistent session delivers 100\,\% of messages while QoS~0 loses up to 38\,\%. They also expose a QoS~2
+flow-control interaction between a widely used client library and the broker's MQTT~5 \emph{Receive Maximum}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Internet of Things, cold chain, MQTT, mutual TLS, TinyML, FreeRTOS, OTA updates, GDPR, digital twin
+\end{IEEEkeywords}
+
+%=============================================================================
+\section{Introduction}
+The World Health Organization requires most vaccines to be stored between +2 and +8\,\textdegree C; heat
+exposure is cumulative and freezing irreversibly damages adsorbed vaccines~\cite{who-temp}. A van crossing
+Lahore in summer is exposed to ambient temperatures far above that band, compressors wear out, doors are
+left open during deliveries, and connectivity drops along the route. Logistics operators need
+(i)~\emph{local} protection that works without a network, (ii)~trustworthy, tamper-evident records for
+regulators, (iii)~early warning of equipment failure, and (iv)~secure fleet-wide maintenance.
+
+This report describes \textbf{SP-01}, a complete edge-to-cloud system addressing these needs. Our
+contributions are:
+\begin{itemize}
+\item a hardware-independent firmware core (FSM, HAL, controller, store-and-forward buffer) that runs on
+an ESP32 and, unchanged, in 23 host-side unit tests with mocked sensors;
+\item an int8 TinyML compressor-health classifier whose feature extractor is proven bit-compatible between
+Python and C++ by a golden-vector test;
+\item a zero-trust messaging design (per-device X.509 identities, certificate CN as MQTT username, topic ACLs,
+CRL revocation, no plaintext listener);
+\item a containerised pipeline with GDPR controls, escalation and auditing, deployable with one command;
+\item signed A/B OTA updates with rollback, and a CI/CD pipeline that tests every layer;
+\item a quantitative study of MQTT QoS under intermittent links.
+\end{itemize}
+Everything is simulated (Wokwi, Docker, a Python fleet simulator) and reproducible from the repository.
+
+%=============================================================================
+\section{Background and Related Work}
+IoT reference architectures range from three layers (perception, network, application) to five layers that
+add processing and business layers~\cite{hanes2017}. MQTT~\cite{mqtt5} is the de-facto publish/subscribe
+protocol for telemetry, and Mosquitto~\cite{light2017} is its most widely deployed open-source broker.
+Earlier work showed that MQTT loss and delay depend strongly on the QoS level~\cite{lee2013}. TinyML brings
+neural-network inference to microcontrollers through TensorFlow Lite Micro~\cite{david2021}, typically with
+integer-only quantisation~\cite{jacob2018}. Vibration-based bearing diagnostics rely on defect frequencies
+and the impulsiveness of the signal~\cite{randall2011}. Large IoT botnets such as Mirai exploited default
+credentials and plaintext services~\cite{kolias2017}, and the OWASP IoT Top~10~\cite{owasp} lists these
+failures. We counter them with mutual TLS~1.3~\cite{rfc8446} and X.509~\cite{rfc5280}. Privacy follows the
+GDPR principles of data minimisation and privacy by design~\cite{gdpr}.
+
+%=============================================================================
+\section{Requirements and SLAs}
+Table~\ref{tab:req} summarises the service-level targets. The local alarm is a \emph{hard} real-time
+requirement enforced on the device; dashboards are \emph{soft} real-time. Time constants use a scaled-down
+\emph{demo profile} (e.g.\ 20\,s instead of a 30\,min excursion budget) so the behaviour can be shown live.
+
+\begin{table}[t]
+\caption{Non-functional requirements and measured results}\label{tab:req}
+\centering\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Requirement & Target & Measured \\ \midrule
+Local alarm on critical temp. & $\le$1\,s (hard RT) & 1\,s control period \\
+E2E latency device$\rightarrow$DB & p95 $\le$500\,ms & p95 3--40\,ms \\
+Delivery across link drops & 100\,\% (telemetry) & 100\,\% (QoS~1) \\
+Breach notification & $\le$10\,s & $<$1\,s \\
+TinyML accuracy (int8) & $\ge$90\,\% & 97.9\,\% / 97.75\,\%$^\dagger$ \\
+Firmware flash / RAM & $<$1.9\,MB / $<$50\,\% & 1.27\,MB / 29.8\,\% \\
+mTLS connect$\rightarrow$CONNACK & $\le$250\,ms & p50 48\,ms, p95 52\,ms \\
+\bottomrule
+\multicolumn{3}{@{}l}{\scriptsize $^\dagger$on Python test set / on windows generated by the firmware C++ code}
+\end{tabular}
+\end{table}
+
+%=============================================================================
+\begin{table*}[t]
+\caption{Functional requirements and where they are implemented}\label{tab:fr}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.52\textwidth}p{0.34\textwidth}@{}}
+\toprule
+ID & Requirement & Implementation \\ \midrule
+FR-1 & Sample compartment temperature/humidity every 1\,s, door state, compressor vibration every 2\,s & FreeRTOS \emph{control} and \emph{vibration} tasks \\
+FR-2 & Local, network-independent protection: thermostat hysteresis, LEDs/buzzer, 4-state safety FSM & \texttt{coldchain\_core/fsm.cpp} \\
+FR-3 & Sensor fault (NaN, implausible, failed read) $\Rightarrow$ BREACH, compressor held in last state & \texttt{fsm.cpp}, \texttt{controller.h} \\
+FR-4 & On-device detection of compressor imbalance and bearing wear (maintenance PRE\_ALERT) & \texttt{coldchain\_model} (TFLite Micro) \\
+FR-5 & Telemetry QoS~1, FSM transitions QoS~2, retained presence + LWT, remote commands & \texttt{net.cpp}, fleet simulator \\
+FR-6 & Store-and-forward of $\ge$48 messages during blackouts, in-order replay with original timestamps & \texttt{ring\_buffer.h}, \texttt{net.cpp} \\
+FR-7 & Persist telemetry, transitions, presence, notifications, OTA events and an audit log & Node-RED $\rightarrow$ InfluxDB~3 \\
+FR-8 & Tiered escalation of unacknowledged incidents (dispatcher $\rightarrow$ QA manager $\rightarrow$ pharmacist) & Node-RED escalation engine \\
+FR-9 & Authenticated, allow-listed operator commands with audit trail & Node-RED operator API \\
+FR-10 & Live fleet view ($<$1\,s) plus historical dashboards and fleet-level alert rules & FastAPI WebSocket UI, Grafana \\
+FR-11 & Signed A/B OTA updates with anti-downgrade and automatic rollback & \texttt{ota.cpp}, \texttt{ota\_release.py} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{System Architecture}
+Fig.~\ref{fig:arch} shows the five-layer architecture. Two ESP32 vans run in Wokwi; eight more come from a
+Python simulator that implements the same device contract with its own certificates. All devices connect
+to a Mosquitto broker that accepts \emph{only} mutually authenticated TLS. Node-RED ingests, validates,
+pseudonymises and stores data in InfluxDB~3 Core, runs the escalation engine and exposes an authenticated
+operator API. Grafana provides historical dashboards and fleet-level alert rules, and a FastAPI service
+streams live state to browsers over WebSockets. An nginx server distributes signed firmware over
+HTTPS with mutual TLS.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=9mm, fill=white},
+  lay/.style={draw=gray!60, dashed, rounded corners=4pt, inner sep=2.5mm},
+  lbl/.style={font=\scriptsize\bfseries, text=gray!70!black},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box, fill=green!8] (w1) {ESP32 van-01 (Wokwi)\\FreeRTOS $\cdot$ HAL $\cdot$ FSM\\TinyML (TFLM int8)};
+\node[box, fill=green!8, below=of w1] (w2) {ESP32 van-02 (Wokwi)};
+\node[box, fill=green!8, below=of w2] (sim) {Fleet simulator\\van-03 \dots van-10};
+\node[box, fill=orange!10, right=16mm of w2] (mq) {Mosquitto 2.1.4\\mTLS :8883 $\cdot$ ACL $\cdot$ CRL\\QoS 1/2 $\cdot$ LWT};
+\node[box, fill=orange!10, below=7mm of mq] (ota) {OTA server (nginx)\\HTTPS + mTLS :8443};
+\node[box, fill=blue!7, right=14mm of mq] (nr) {Node-RED 5\\validate $\cdot$ GDPR $\cdot$ batch\\escalation $\cdot$ API};
+\node[box, fill=blue!7, right=10mm of nr] (db) {InfluxDB 3 Core\\coldchain (30 d)\\audit (365 d)};
+\node[box, fill=purple!8, right=10mm of db, yshift=7mm] (gf) {Grafana 13\\dashboards $\cdot$ alerts};
+\node[box, fill=purple!8, right=10mm of db, yshift=-9mm] (ui) {Live UI (FastAPI)\\WebSocket};
+\node[box, fill=gray!10, below=7mm of nr] (ci) {GitHub Actions CI/CD\\tests $\cdot$ build $\cdot$ sign};
+\draw[arr] (w1) -- (mq); \draw[arr] (w2) -- (mq); \draw[arr] (sim) -- (mq);
+\draw[arr] (mq) -- node[above, font=\tiny]{mTLS MQTT 5} (nr);
+\draw[arr] (nr) -- node[above, font=\tiny]{line protocol} (db);
+\draw[arr] (db) -- node[above, font=\tiny, sloped]{SQL} (gf);
+\draw[arr] (mq.north) to[bend left=18] node[above, font=\tiny]{read-only identity} (ui.north west);
+\draw[arr, dashed] (gf.north) to[bend right=25] node[above, font=\tiny]{webhook} (nr.north);
+\draw[arr, dashed] (ota.west) -- ++(-6mm,0) |- node[pos=0.25, left, font=\tiny]{signed image} (w1.east);
+\draw[arr, dashed] (ci) -- (ota);
+\begin{scope}[on background layer]
+\node[lay, fit=(w1)(sim)] (l1) {}; \node[lbl, above=0mm of l1] {Perception / edge};
+\node[lay, fit=(mq)(ota)] (l2) {}; \node[lbl, above=0mm of l2] {Network (zero trust)};
+\node[lay, fit=(nr)(db)(ci)] (l3) {}; \node[lbl, above=0mm of l3] {Processing / storage};
+\node[lay, fit=(gf)(ui)] (l4) {}; \node[lbl, above=0mm of l4] {Application};
+\end{scope}
+\end{tikzpicture}
+\caption{Five-layer architecture of SP-01. Solid arrows: data plane; dashed: management plane (OTA, alerts, CI/CD).}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Simulation methodology}
+The two Wokwi nodes run the \emph{same} firmware binary that would be flashed to an ESP32-DevKitC (factory
+image with bootloader, partition table and two 1.9\,MB OTA slots). Wokwi's private IoT gateway maps the
+host as \texttt{host.wokwi.internal}, so the simulated Wi-Fi stack performs real TLS handshakes against the
+Docker broker. The fleet simulator models each compartment with a first-order thermal model
+\begin{equation}
+\frac{dT}{dt} = \frac{T_{amb}-T}{\tau} - c\,u_{comp}(1-f_{comp}) + k_{door}\,d
+\end{equation}
+with $T_{amb}=35$\,\textdegree C, $\tau=300$\,s, cooling rate $c=0.16$\,K/s, door gain $k_{door}=0.12$\,K/s,
+compressor command $u_{comp}$ from the FSM, an injected compressor failure $f_{comp}$ and door state $d$.
+A chaos generator randomly opens doors (5--40\,s), fails compressors (60--120\,s) and cuts the WAN
+(15--40\,s) so that every fault path is exercised continuously, not only during scripted demos.
+
+\section{Design Decisions and Trade-offs}
+Table~\ref{tab:design} records the main engineering choices. The guiding rule was: keep safety local,
+make every hop authenticated, and choose the newest \emph{stable} release of each component so that the
+stack reflects current practice (e.g.\ Mosquitto~2.1.4, which fixes the critical WebSocket vulnerability
+CVE-2026-110486 in 2.1.0--2.1.2).
+
+\begin{table*}[t]
+\caption{Key design decisions}\label{tab:design}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.15\textwidth}p{0.2\textwidth}p{0.2\textwidth}p{0.37\textwidth}@{}}
+\toprule
+Concern & Chosen & Alternative & Rationale \\ \midrule
+Messaging & MQTT (pub/sub) & CoAP (REST/UDP) & Fan-out to several consumers, retained state, LWT presence and broker-side ACLs; vans have continuous power, so CoAP's sleepy-node advantages do not apply. \\
+Telemetry QoS & QoS~1 + seq.\ de-dup & QoS~2 everywhere & 100\,\% delivery measured under link drops at a third of QoS~2's latency; QoS~2 reserved for rare transition alerts (Sec.~\ref{sec:eval}). \\
+Link & Wi-Fi/LTE (IP) & LoRaWAN & 0.5\,msg/s of 313\,B JSON and OTA images of 1.3\,MB exceed LoRaWAN duty-cycle budgets; LoRaWAN would suit warehouse sensors. \\
+Encoding & JSON & CBOR/Protobuf & 5.6$\times$ larger than a binary layout, but self-describing and natively handled by Node-RED and Grafana; negligible at LTE bandwidth. \\
+Firmware runtime & C++ / FreeRTOS & MicroPython & Deterministic timing (no garbage-collection pauses), TFLite Micro and esp-mqtt with mTLS available natively. \\
+Toolchain & pioarduino 55.03.39 (Arduino-ESP32 3.3.9, IDF 5.5.4) & PlatformIO \texttt{espressif32} & The official platform is frozen on Arduino core 2.x; the community platform tracks current ESP-IDF. \\
+Time-series DB & InfluxDB~3 Core & InfluxDB~2 / TimescaleDB & Current major release (Rust, Arrow/Parquet), SQL via Flight SQL; v2 is in maintenance. \\
+Live UI transport & FastAPI WebSocket & MQTT over WebSockets & Browsers never hold broker credentials and the broker exposes no WebSocket listener (smaller attack surface). \\
+Crypto & ECDSA P-256 & RSA-2048 & Equivalent to RSA-3072 strength, smaller keys and faster handshakes on the ESP32 (48\,ms p50 measured). \\
+Model & 3-class dense int8 & Autoencoder / float & Labels identify the fault type for the technician; int8 is $\approx$4$\times$ smaller with 0.0\,pp accuracy loss. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+%=============================================================================
+\section{Embedded Firmware (CLO-2)}
+\subsection{HAL and task model}
+The firmware is split into a portable library (\texttt{coldchain\_core}) and ESP32 bindings. Interfaces
+\texttt{IClimateSensor}, \texttt{IDoorSensor}, \texttt{IVibrationSensor}, \texttt{IActuators} and
+\texttt{IClock} decouple the control logic from DHT22, GPIO, ADC, relay and LEDC drivers. Four FreeRTOS
+tasks run at fixed periods using \texttt{vTaskDelayUntil}: \emph{control} (priority~4, 1\,s),
+\emph{vibration/TinyML} (3, 2\,s), \emph{display} (1, 0.5\,s) on core~1, and \emph{comms} (2, 50\,ms) on
+core~0 next to the Wi-Fi stack. Tasks exchange data only through queues and a mutex-protected snapshot. No
+code path calls \texttt{delay()}, so a slow TLS reconnection can never block the safety loop.
+
+\subsection{Safety FSM}
+The FSM (Fig.~\ref{fig:fsm}) is a pure function of inputs and a monotonic millisecond clock, which makes it
+deterministic and testable. PRE\_ALERT covers recoverable deviations (temperature outside the band,
+door ajar, compressor anomaly); BREACH covers excursions lasting longer than the budget, critical temperatures
+($\ge$12\,\textdegree C), freezing ($\le$0\,\textdegree C), prolonged door opening and sensor faults.
+RECOVERY requires a stable in-band window before returning to NORMAL; any violation in RECOVERY returns to
+BREACH (hysteresis against flapping). A failed or physically implausible reading is treated as
+\emph{SENSOR\_FAULT}: the system enters BREACH and \emph{holds} the compressor in its last state instead of
+switching it blindly. Timer arithmetic uses unsigned subtraction, which a unit test verifies across the
+49-day \texttt{millis()} wrap-around.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[->, >={Stealth[length=2mm]}, node distance=17mm and 23mm, every state/.style={minimum size=11mm, font=\tiny\bfseries, inner sep=0pt}, every edge/.style={draw, thick}]
+\node[state, fill=green!15] (n) {NORMAL};
+\node[state, fill=yellow!25, right=of n] (p) {PRE\_ALERT};
+\node[state, fill=red!20, below=of p] (b) {BREACH};
+\node[state, fill=blue!12, below=of n] (r) {RECOVERY};
+\path (n) edge[bend left=15] node[above, font=\tiny]{out of band / door / anomaly} (p)
+      (p) edge[bend left=15] node[below, font=\tiny]{clear} (n)
+      (p) edge node[right, font=\tiny, align=left]{excursion $>$ budget\\door $>$ 30\,s} (b)
+      (n) edge node[sloped, above, font=\tiny]{$\ge$12\,\textdegree C, $\le$0\,\textdegree C, fault} (b)
+      (b) edge[bend left=15] node[below, font=\tiny]{cleared} (r)
+      (r) edge[bend left=15] node[above, font=\tiny]{any violation} (b)
+      (r) edge node[left, font=\tiny]{stable 15\,s} (n);
+\end{tikzpicture}
+\caption{Four-state cold-chain safety FSM (demo-profile timings).}
+\label{fig:fsm}
+\end{figure}
+
+\subsection{On-device TinyML}
+Every 2\,s the vibration task acquires 256 samples at 1\,kHz and extracts eight features: RMS, peak, crest
+factor, kurtosis, Goertzel amplitudes at the shaft frequency (50\,Hz), its second harmonic and the
+bearing outer-race defect frequency (157\,Hz), plus the RMS of the first difference as a high-frequency
+energy proxy~\cite{randall2011}. A 16--12--3 dense network classifies \emph{normal}, \emph{imbalance} and
+\emph{bearing wear}. Because Wokwi's accelerometer produces static values, the vibration sensor
+is implemented behind \texttt{IVibrationSensor} by a physics-based synthesiser whose fault severity is set
+by a potentiometer. The training set (4\,500 windows) uses the same signal model, including deliberate
+confounders: early-stage faults that overlap healthy units, and random single impacts that mimic door slams.
+Full-integer post-training quantisation~\cite{jacob2018} produces a 3\,672-byte model that runs in TFLite
+Micro~\cite{david2021} with only the FullyConnected and Softmax kernels and an 8\,kB arena. The anomaly flag
+is debounced (two windows above 0.6 to raise, three below 0.4 to clear) and only ever raises a
+\emph{maintenance} PRE\_ALERT.
+
+\begin{table}[t]
+\caption{Firmware resource footprint (van-01, ESP32)}\label{tab:footprint}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lr@{}}
+\toprule
+Item & Size \\ \midrule
+Application image (flash, of 1\,966\,080\,B slot) & 1\,269\,712\,B (64.6\,\%) \\
+Static RAM (of 327\,680\,B) & 97\,644\,B (29.8\,\%) \\
+int8 model / tensor arena & 3\,672\,B / 8\,192\,B \\
+Store-and-forward buffer (48 $\times$ 680\,B) & 32\,640\,B \\
+Task stacks: control / vibration / display / comms / OTA & 8 / 8 / 4 / 8 / 10\,kB \\
+Partition layout & bootloader, nvs, otadata, ota\_0, ota\_1 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+%=============================================================================
+\section{Networking and Protocols (CLO-3)}
+\begin{table}[t]
+\caption{MQTT contract (prefix \texttt{coldchain/v1/\{device\}/})}\label{tab:topics}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llll@{}}
+\toprule
+Channel & Dir. & QoS & Content \\ \midrule
+\texttt{telemetry} & up & 1 & 20 fields every 2\,s \\
+\texttt{alert} & up & 2 & FSM transition (from, to, reason) \\
+\texttt{status} & up & 1, retained & birth / LWT presence \\
+\texttt{ota/status} & up & 1 & OTA phase, version, slot \\
+\texttt{cmd/\{ack,reboot,ota\}} & down & 1 & operator / OTA commands \\
+\multicolumn{2}{@{}l}{\texttt{coldchain/ops/notifications}} & 1 & escalation events (UI) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Topics follow \texttt{coldchain/v1/\{device\}/\{channel\}}. Telemetry is published every 2\,s at QoS~1,
+FSM transitions at QoS~2, presence as a retained \texttt{status} message with a Last Will and Testament
+(LWT), and commands arrive on \texttt{cmd/\#}. Putting the device identity in the topic lets the broker
+enforce authorisation with the pattern \texttt{coldchain/v1/\%u/...}. While the WAN is down, outgoing messages
+are kept in a static, allocation-free ring buffer (48 messages on the ESP32, drop-oldest) and replayed in
+order with their original timestamps and a \texttt{buffered} flag. The ESP32 keepalive of 15\,s makes the
+broker publish the LWT about 22\,s after coverage is lost. Node-RED subscribes with a persistent MQTT~5
+session so restarts do not lose QoS~1/2 messages. JSON costs 313\,B per telemetry message against 56\,B for
+an equivalent binary layout; at 0.5\,msg/s this overhead is negligible on LTE and buys schema readability.
+A telemetry message looks like this (abridged):
+\begin{center}\scriptsize
+\texttt{\{"v":1,"device":"van-01","seq":1234,"ts":1796570000123,}\\
+\texttt{"temp\_c":5.12,"hum\_pct":61.3,"door":false,"compressor":true,}\\
+\texttt{"state":"NORMAL","reason":"OK","anomaly":"normal",}\\
+\texttt{"anomaly\_score":0.031,"buffered":false,"infer\_us":812,...\}}
+\end{center}
+The \texttt{seq} counter lets the backend de-duplicate QoS~1 redeliveries and detect gaps; \texttt{ts}
+comes from SNTP (devices whose clock is not yet synchronised send 0 and are stamped on arrival).
+
+%=============================================================================
+\section{Edge/Cloud Pipeline (CLO-4)}
+A single \texttt{docker compose up} starts nine services in dependency order (Fig.~\ref{fig:arch}). A
+one-shot \emph{setup} container generates the PKI and all secrets, which makes setup identical on macOS,
+Windows and Linux. Node-RED validates that the device identifier in the payload matches the authenticated
+topic, pseudonymises the driver identifier with a keyed HMAC, coarsens GPS to about 1.1\,km, computes
+end-to-end latency, and batches line-protocol rows (200 rows or 1\,s) into the InfluxDB~3 write API. An
+escalation engine opens an incident on every BREACH or LWT and escalates unacknowledged incidents from the
+on-call dispatcher (tier~1) to the QA manager (tier~2, 60\,s) and the responsible pharmacist (tier~3,
+180\,s). Operator commands require an API key, are allow-listed, and are written to a 365-day audit
+database. Grafana is fully provisioned as code: two SQL datasources over Flight SQL, a 15-panel dashboard
+(Fig.~\ref{fig:grafana}) and two multi-dimensional alert rules whose webhook feeds back into the audit log.
+Retained presence, Node-RED incident state and the dashboard's fleet model together act as a lightweight
+digital twin, with desired state flowing back through \texttt{cmd/*}. Table~\ref{tab:schema} lists the
+storage schema; tags are low-cardinality identifiers and fields are measured values. Integer columns are
+declared explicitly because JSON cannot distinguish \texttt{61} from \texttt{61.0}, and InfluxDB fixes a column's
+type on its first write. Fig.~\ref{fig:esc} shows the path of a breach from the sensor to a human.
+
+\begin{table}[t]
+\caption{InfluxDB~3 schema}\label{tab:schema}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.32\columnwidth}p{0.36\columnwidth}@{}}
+\toprule
+Table (DB) & Tags & Fields \\ \midrule
+telemetry (coldchain, 30\,d) & device, state, reason, anomaly, driver\_pid, fw & temp\_c, hum\_pct, door, compressor, vib\_rms, anomaly\_score, lat, lon, seq, buffered, buf\_depth, e2e\_latency\_ms, infer\_us \\
+alerts & device, from, to, reason & temp\_c, seq \\
+device\_status & device, reason & online, fw \\
+notifications & device, kind, tier, reason & message \\
+ota\_events & device, phase & version, running, detail \\
+audit (audit, 365\,d) & actor, action, device & detail, source\_ip \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\tiny, >={Stealth[length=1.6mm]}, every node/.append style={fill=white, inner sep=1pt}]
+\foreach \x/\n in {0/ESP32 FSM,1.55/Mosquitto,3.1/Node-RED,4.65/InfluxDB,6.2/Operator}{
+  \node[draw, fill=gray!10, minimum width=13mm, inner sep=2pt, align=center] at (\x,0.45) {\n};
+  \draw[gray] (\x,-0.2) -- (\x,-5.0);}
+\draw[->] (0,-0.5) -- node[above]{alert QoS2 BREACH} (1.55,-0.5);
+\draw[->] (1.55,-0.75) -- node[above]{PUBLISH (exactly once)} (3.1,-0.75);
+\draw[->] (3.1,-1.0) -- node[above]{alerts + notification row} (4.65,-1.0);
+\draw[->] (3.1,-1.4) -- node[above, pos=0.65]{T1 dispatcher} (6.2,-1.4);
+\node[align=left, anchor=west] at (3.15,-1.85) {+60\,s unacked};
+\draw[->] (3.1,-2.2) -- node[above, pos=0.7]{T2 QA manager} (6.2,-2.2);
+\draw[->] (6.2,-2.7) -- node[above, pos=0.3]{POST /api/ack (API key)} (3.1,-2.7);
+\draw[->] (3.1,-3.0) -- node[above]{audit row} (4.65,-3.0);
+\draw[->] (3.1,-3.35) -- node[above]{cmd/ack QoS1} (1.55,-3.35);
+\draw[->] (1.55,-3.6) -- node[above]{deliver} (0,-3.6);
+\node[align=left, anchor=west] at (0.05,-4.0) {buzzer silenced,\\red LED kept};
+\draw[->] (0,-4.6) -- node[above]{alert RECOVERY$\rightarrow$NORMAL} (3.1,-4.6);
+\draw[->] (3.1,-4.85) -- node[above, pos=0.7]{incident closed} (6.2,-4.85);
+\end{tikzpicture}
+\caption{Breach escalation and acknowledgement sequence.}
+\label{fig:esc}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{grafana_fleet.png}
+\caption{Grafana operations dashboard provisioned as code: KPI tiles, live fleet table with FSM state,
+compartment temperature against the WHO band, per-van FSM state timeline, on-device TinyML anomaly score and
+end-to-end latency (45-minute soak with chaos injection).}
+\label{fig:grafana}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{live_dashboard.png}
+\caption{Live WebSocket fleet UI. Cards show per-van state, temperature sparkline against the safe band,
+actuator and buffer status; the event feed shows FSM transitions, LWT incidents, buffer replay and tiered
+escalations (T1--T3).}
+\label{fig:live}
+\end{figure*}
+
+%=============================================================================
+\section{Security and Lifecycle Management (CLO-4)}
+\subsection{PKI and zero-trust messaging}
+An offline root CA (ECDSA P-256, \texttt{pathlen:0}) issues server certificates with
+\texttt{serverAuth} and client certificates with \texttt{clientAuth} for ten devices and four services.
+Mosquitto requires a client certificate on its only listener, maps the certificate CN to the MQTT username
+and applies a least-privilege ACL: a device may only publish to its own subtree and read its own commands,
+and the dashboard identity is read-only. Revocation uses a CRL enforced by both the broker and the OTA server.
+Table~\ref{tab:stride} maps STRIDE threats to these controls; the threat model in the repository also covers
+the OWASP IoT Top~10~\cite{owasp}.
+
+\begin{table}[t]
+\caption{STRIDE threats and controls}\label{tab:stride}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.72\columnwidth}@{}}
+\toprule
+Threat & Control (and automated test) \\ \midrule
+Spoofing & mTLS + CN-as-username; no-certificate client rejected (E2E test) \\
+Tampering & TLS integrity; ECDSA-signed firmware; tampered image rejected \\
+Repudiation & Authenticated API and 365-day audit DB \\
+Info.\ disclosure & TLS; HMAC pseudonyms; GPS coarsening; DB bound to localhost \\
+DoS & Size/inflight/queue limits; local FSM works offline \\
+Elevation & Per-identity ACL; spoofed and read-only publishes denied (E2E test) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Signed A/B OTA with rollback}
+An OTA command carries \{version, URL, SHA-256, signature\}. The device rejects non-HTTPS URLs and
+non-increasing semantic versions (anti-downgrade), streams the image over HTTPS with mutual TLS into the
+inactive partition, recomputes the SHA-256 of the written partition and verifies the ECDSA signature with an
+embedded public key. Only then does it switch the boot partition. The new image starts in
+\texttt{PENDING\_VERIFY} and must reconnect to the broker within 90\,s; otherwise it marks itself invalid and
+the bootloader restores the previous slot. The previous image then reports \texttt{rolled\_back}. A
+deliberately broken build (\texttt{van-01-faulty}) demonstrates this path. The signing key is separate
+from all TLS keys and lives only in the CI secret store. Fig.~\ref{fig:ota} summarises the protocol.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\tiny, >={Stealth[length=1.6mm]}, every node/.append style={fill=white, inner sep=1pt}]
+\foreach \x/\n in {0/CI / ops,1.9/Broker,3.8/OTA server,5.7/ESP32}{
+  \node[draw, fill=gray!10, minimum width=13mm, inner sep=2pt] at (\x,0.45) {\n};
+  \draw[gray] (\x,-0.2) -- (\x,-4.6);}
+\draw[->] (0,-0.5) -- node[above]{upload image} (3.8,-0.5);
+\draw[->] (0,-0.85) -- node[above]{cmd/ota \{ver,url,sha,sig\}} (1.9,-0.85);
+\draw[->] (1.9,-1.15) -- node[above]{deliver} (5.7,-1.15);
+\node[anchor=east, align=right] at (5.65,-1.5) {anti-downgrade check};
+\draw[->] (5.7,-2.0) -- node[above]{GET (mTLS)} (3.8,-2.0);
+\draw[->] (3.8,-2.4) -- node[above]{image $\rightarrow$ slot B} (5.7,-2.4);
+\node[anchor=east, align=right] at (5.65,-2.85) {SHA-256 + ECDSA verify\\set boot slot, reboot};
+\node[anchor=east, align=right] at (5.65,-3.35) {PENDING\_VERIFY:\\reconnect $\le$90\,s?};
+\draw[->] (5.7,-3.85) -- node[above]{ota/status committed} (1.9,-3.85);
+\draw[->, dashed] (5.7,-4.3) -- node[above]{else rollback $\rightarrow$ rolled\_back} (1.9,-4.3);
+\end{tikzpicture}
+\caption{Signed A/B OTA update with automatic rollback.}
+\label{fig:ota}
+\end{figure}
+
+\begin{table}[t]
+\caption{OWASP IoT Top 10 coverage}\label{tab:owasp}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.34\columnwidth}p{0.58\columnwidth}@{}}
+\toprule
+Risk & Mitigation \\ \midrule
+I1 Weak passwords & X.509 only on devices; random per-install secrets \\
+I2 Insecure services & TLS-only listeners; no broker WebSocket; DB on localhost \\
+I3 Insecure interfaces & API key (constant-time), allow-list, input validation \\
+I4 No secure update & Signed A/B OTA, anti-downgrade, rollback \\
+I5 Outdated components & Pinned current releases; CI rebuilds \\
+I6 Privacy & Pseudonymisation, minimisation, retention \\
+I7 Insecure transfer & TLS 1.2+/1.3 on every hop \\
+I8 Device management & Presence/LWT, OTA status, CRL revocation \\
+I9 Insecure defaults & No anonymous access, sign-up disabled \\
+I10 Physical hardening & Future: Secure Boot v2, flash encryption \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{CI/CD and QA}
+Every push triggers six GitHub Actions jobs: (1)~23 Unity tests of the firmware core with mocked HAL
+objects, including injected sensor failures, clock wrap-around and a golden-vector test proving C++/Python
+feature parity; (2)~ESP32 builds of all three firmware variants; (3)~Python unit tests; (4)~model
+retraining with an accuracy gate ($\ge$90\,\%) and validation on firmware-generated signals; (5)~a full
+\texttt{docker compose} end-to-end test with 20 assertions (health, ingestion, pseudonymisation, mTLS
+rejection, ACL spoofing, API authentication, audit, OTA mTLS, Grafana, WebSocket UI); and (6)~a check that no
+private key is committed. Version tags build, sign and publish release images. Table~\ref{tab:tests}
+groups the automated checks.
+
+\begin{table}[t]
+\caption{Automated verification}\label{tab:tests}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.27\columnwidth}cp{0.55\columnwidth}@{}}
+\toprule
+Suite & \# & Examples \\ \midrule
+FSM (native) & 10 & excursion timing, freeze, door, recovery/relapse, hysteresis, \texttt{millis()} wrap \\
+Controller + mocks & 3 & failed DHT read $\Rightarrow$ fail-safe; ack; full door cycle \\
+Buffer / features / ML & 6 & FIFO + drop-oldest; golden vector C++ = Python; Goertzel; synth signatures; debouncer \\
+Contract / OTA logic & 4 & JSON schema, NaN $\rightarrow$ null, overflow; semver anti-downgrade \\
+Python (sim, UI) & 22 & FSM mirror, ring buffer, stale replay ignored, LWT \\
+Stack E2E & 20 & health, ingest, GDPR, mTLS, ACL, API, audit, OTA mTLS, Grafana, UI \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=============================================================================
+\section{Evaluation}\label{sec:eval}
+\subsection{TinyML}
+On an independent test set of 1\,200 windows the float32 and int8 models both reach 97.9\,\% accuracy, so
+quantisation costs nothing. On 1\,200 windows produced by the \emph{firmware's own} C++ synthesiser and
+feature extractor, accuracy is 97.75\,\% (Fig.~\ref{fig:cm}). Most errors are early-stage faults predicted as
+normal and transient knocks predicted as imbalance, which is why debouncing is applied before alarming.
+Table~\ref{tab:prf} gives per-class metrics. Bearing wear has the highest precision (a false bearing alarm is
+rare), and its lower recall on firmware signals (96.8\,\%) comes from faint, early-stage defects. On the ESP32
+the model needs only the FullyConnected and Softmax kernels; the measured inference time is reported in every
+telemetry message (\texttt{infer\_us}) so it can be monitored in production.
+
+\begin{table}[t]
+\caption{Per-class metrics of the int8 model}\label{tab:prf}
+\centering\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Class & Precision & Recall & F1 & Recall (fw signals) \\ \midrule
+normal & 0.961 & 0.978 & 0.969 & 0.990 \\
+imbalance & 0.980 & 0.980 & 0.980 & 0.975 \\
+bearing wear & 0.997 & 0.980 & 0.988 & 0.968 \\ \midrule
+accuracy & \multicolumn{3}{c}{0.979} & 0.978 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\columnwidth]{confusion_matrix.png}
+\caption{Confusion matrix of the int8 model on the held-out test set.}
+\label{fig:cm}
+\end{figure}
+
+\subsection{MQTT QoS under intermittent links}
+TCP retransmits lost segments, so random packet loss mainly adds latency; messages are lost when the
+\emph{connection} breaks. We therefore placed the publisher behind a proxy that adds 20\,ms latency and
+aborts the TCP connection after exponentially distributed up-times (mean 5, 2 and 1\,s), and sent 300
+telemetry-sized messages at 50\,Hz per run, with a persistent MQTT~5 session (Table~\ref{tab:qos}, Fig.~\ref{fig:qos}). On a stable link all levels deliver 100\,\%, with
+p50 latencies of 31, 50 and 153\,ms for QoS~0, 1 and 2. With interruptions, QoS~0 delivers only 62--82\,\%;
+QoS~1 delivers \textbf{100\,\% in every scenario}, at the cost of seconds of queueing latency during outages.
+QoS~2 delivered only 75--86\,\%. The broker log traced this to the client library re-sending more in-flight
+QoS~2 messages after reconnection than the broker's MQTT~5 \emph{Receive Maximum} (20) allows; Mosquitto
+discards the excess. Capping the client's in-flight window did not help, which points to the client's
+resend path. This supports our design: QoS~1 with sequence-number de-duplication for bulk telemetry, and
+QoS~2 only for rare transition alerts that never approach the receive maximum. The
+mTLS connection set-up (TCP + TLS~1.3 with ECDSA P-256 + CONNECT/CONNACK) took 48\,ms (p50) and 52\,ms (p95).
+A packet-loss sweep with \texttt{tc-netem} is included in the harness and runs on Docker Desktop and CI
+kernels.
+
+\begin{table}[t]
+\caption{QoS under abrupt link interruptions (300 msgs @ 50\,Hz)}\label{tab:qos}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Link & QoS & Resets & Delivered & p50 (ms) & p95 (ms) \\ \midrule
+stable & 0 / 1 / 2 & 0 & 100 / 100 / 100\,\% & 31 / 50 / 153 & 41 / 60 / 162 \\
+up $\sim$5\,s & 0 & 14 & 64.3\,\% & 31 & 41 \\
+ & 1 & 2 & \textbf{100\,\%} & 51 & 953 \\
+ & 2 & 12 & 86.3\,\% & 139 & 1\,458 \\
+up $\sim$2\,s & 0 & 27 & 82.0\,\% & 32 & 42 \\
+ & 1 & 4 & \textbf{100\,\%} & 56 & 1\,057 \\
+ & 2 & 27 & 75.3\,\% & 389 & 3\,479 \\
+up $\sim$1\,s & 0 & 32 & 62.3\,\% & 31 & 41 \\
+ & 1 & 5 & \textbf{100\,\%} & 1\,744 & 4\,120 \\
+ & 2 & 33 & 79.7\,\% & 551 & 2\,606 \\
+\bottomrule
+\multicolumn{6}{@{}l}{\scriptsize Resets differ per run because runs last different times (QoS 2 drains slower).}
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{qos_interruptions.png}
+\caption{Delivery ratio and p95 latency per QoS level under abrupt link interruptions.}
+\label{fig:qos}
+\end{figure}
+
+\subsection{End-to-end behaviour}
+During a 45-minute soak with eight simulated vans and random chaos injection (door openings, compressor
+failures, 15--40\,s WAN blackouts), the platform ingested more than 8\,500 messages per hour with a device-to-database
+latency p95 below 40\,ms, replayed every buffered message after each blackout, raised LWT incidents and
+escalated unacknowledged breaches to tiers~2 and~3 (Figs.~\ref{fig:grafana} and~\ref{fig:live}). The firmware uses 1.27\,MB of
+its 1.9\,MB OTA slot and 29.8\,\% of RAM.
+
+%=============================================================================
+\section{Privacy and Ethics}
+Telemetry is not personal data, but driver identifiers and GPS tracks are. Following data minimisation and
+privacy by design~\cite{gdpr}, the edge gateway stores only an HMAC pseudonym of the driver and coarsened
+positions, telemetry is retained for 30 days and audit records for 365 days, and erasure is achieved by
+\emph{crypto-shredding} (rotating the pseudonymisation key). Because the key permits re-identification, we
+treat the data as pseudonymous rather than anonymous. Ethically, we avoid building driver-surveillance views,
+prefer fail-safe alarms over alarm suppression, and keep humans responsible for decisions about discarding
+vaccine batches.
+
+%=============================================================================
+\section{Limitations and Future Work}
+The vibration model is trained on physics-based synthetic data and must be re-validated on real compressor
+recordings. The ESP32 runs MQTT~3.1.1 and does not check certificate validity dates, because the prebuilt
+Arduino-ESP32 libraries disable \texttt{MQTT\_PROTOCOL\_5} and \texttt{MBEDTLS\_HAVE\_TIME\_DATE}; a custom
+ESP-IDF build would remove both limitations. Production deployments should add Secure Boot~v2 and flash
+encryption, per-device keys generated on the device, and LTE-M/NB-IoT connectivity. Future work includes
+CBOR payloads for LPWAN links and federated retraining of the anomaly model across the fleet.
+
+%=============================================================================
+\section{Conclusion}
+SP-01 demonstrates that a student team can build a cold-chain platform that is safe offline, secure by
+default and fully reproducible: on-device FSM and TinyML protect vaccines locally, mTLS and signed OTA
+protect the fleet, and a one-command containerised pipeline provides analytics, escalation and
+accountability. Our measurements quantify why QoS~1 with persistent sessions is the right choice for
+telemetry over intermittent cellular links.
+
+%=============================================================================
+\section*{Contribution Matrix}
+\begin{table}[h]
+\centering\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.47\columnwidth}>{\centering\arraybackslash}m{0.22\columnwidth}@{}}
+\toprule
+Member & Responsibility & Signature \\ \midrule
+Noor Rizwan (BSSE23042) & M1: firmware, HAL, FreeRTOS, FSM, TinyML & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/noor.png} \\
+Tehreem (BSSE23086) & M2: MQTT design, LWT, buffering, fleet simulator, benchmarks & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/tehreem.png} \\
+Abdullah (BSSE23070) & M3: Docker stack, Node-RED, InfluxDB, Grafana, live UI & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/abdullah.png} \\
+Menahil (BSSE23071) & M4: PKI/mTLS, ACL, CI/CD, mocked-sensor QA, OTA, GDPR & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/menahil.png} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

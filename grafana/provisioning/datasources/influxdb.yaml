@@ -1,0 +1,28 @@
+# InfluxDB 3 Core via SQL (Apache Arrow Flight SQL). Token is read from the generated secret.
+apiVersion: 1
+datasources:
+  - name: InfluxDB 3 · coldchain
+    uid: influx-coldchain
+    type: influxdb
+    access: proxy
+    url: http://influxdb3:8181
+    isDefault: true
+    jsonData:
+      version: SQL
+      dbName: coldchain
+      httpMode: POST
+      insecureGrpc: true
+    secureJsonData:
+      token: $__file{/run/secrets-local/influx_token.txt}
+  - name: InfluxDB 3 · audit
+    uid: influx-audit
+    type: influxdb
+    access: proxy
+    url: http://influxdb3:8181
+    jsonData:
+      version: SQL
+      dbName: audit
+      httpMode: POST
+      insecureGrpc: true
+    secureJsonData:
+      token: $__file{/run/secrets-local/influx_token.txt}

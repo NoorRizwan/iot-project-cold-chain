@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SP-01 · Live Cold-Chain Fleet</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Cold-Chain Fleet <span class="sub">live · WebSocket</span></h1>
+    <p class="meta">SE461T SP-01 · mTLS MQTT → FastAPI → WebSocket · WHO 2–8 °C band</p>
+  </div>
+  <div class="summary">
+    <div class="pill" id="sum-online">– online</div>
+    <div class="pill bad" id="sum-breach">– breach</div>
+    <div class="pill warn" id="sum-pre">– pre-alert</div>
+    <div class="conn" id="conn">connecting…</div>
+  </div>
+</header>
+<main>
+  <section id="grid" aria-label="Vans"></section>
+  <aside>
+    <h2>Event feed</h2>
+    <ol id="events"></ol>
+  </aside>
+</main>
+<template id="card-tpl">
+  <article class="card">
+    <div class="row">
+      <h3 class="name"></h3>
+      <span class="state"></span>
+    </div>
+    <div class="temp"><span class="t"></span><small>°C</small></div>
+    <canvas width="260" height="54"></canvas>
+    <dl>
+      <div><dt>Humidity</dt><dd class="hum"></dd></div>
+      <div><dt>Door</dt><dd class="door"></dd></div>
+      <div><dt>Compressor</dt><dd class="comp"></dd></div>
+      <div><dt>Vibration</dt><dd class="vib"></dd></div>
+      <div><dt>Buffer</dt><dd class="buf"></dd></div>
+      <div><dt>Firmware</dt><dd class="fw"></dd></div>
+    </dl>
+    <p class="reason"></p>
+  </article>
+</template>
+<script src="/static/app.js"></script>
+</body>
+</html>

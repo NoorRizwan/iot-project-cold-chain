@@ -1,0 +1,230 @@
+# SP-01 Zero-Trust Cold-Chain Platform — one-command stack:  docker compose up -d --build
+#
+# Startup order: setup (PKI + secrets) -> mosquitto + influxdb3 -> node-red, grafana,
+# dashboard, ota -> fleet-sim. All versions are pinned (no `latest` tags).
+
+name: coldchain
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  setup:
+    build: ./tools/setup
+    volumes:
+      - ./pki:/work/pki
+      - ./secrets:/work/secrets
+    restart: "no"
+    logging: *logging
+
+  mosquitto:
+    image: eclipse-mosquitto:2.1.4-alpine
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    ports:
+      - "8883:8883"            # mTLS MQTT (ESP32 via host.wokwi.internal, host tools)
+    volumes:
+      - ./broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./broker/acl:/mosquitto/config/acl:ro
+      - ./pki/out:/pki:ro
+      - mosquitto-data:/mosquitto/data
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 8883 --cafile /pki/ca.crt --cert /pki/services/ops.crt --key /pki/services/ops.key -t 'coldchain/v1/healthcheck/status' -W 2 -E || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+    logging: *logging
+
+  influxdb3:
+    image: influxdb:3-core
+    command:
+      - influxdb3
+      - serve
+      - --node-id=coldchain-edge
+      - --object-store=file
+      - --data-dir=/var/lib/influxdb3
+      - --admin-token-file=/run/secrets-local/influx_admin_token.json
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    ports:
+      - "127.0.0.1:8181:8181"  # localhost only (debug / bench); services use the internal network
+    volumes:
+      - influx-data:/var/lib/influxdb3
+      - ./secrets:/run/secrets-local:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8181/health -H \"Authorization: Bearer $$(cat /run/secrets-local/influx_token.txt)\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    logging: *logging
+
+  influx-init:
+    # Creates databases with GDPR-driven retention (storage limitation, Art. 5(1)(e))
+    image: influxdb:3-core
+    depends_on:
+      influxdb3: { condition: service_healthy }
+    volumes:
+      - ./secrets:/run/secrets-local:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        T=$$(cat /run/secrets-local/influx_token.txt)
+        for spec in coldchain:30d audit:365d; do
+          db=$${spec%%:*}; rp=$${spec##*:}
+          influxdb3 create database "$$db" --retention-period "$$rp" --host http://influxdb3:8181 --token "$$T" 2>&1 \
+            | grep -v -i "already exists" || true
+          echo "[influx-init] database $$db (retention $$rp) ready"
+        done
+        # Create table schemas with one clearly-labelled initialisation row each, so dashboards
+        # render before the first incident / OTA rollout happens.
+        W="http://influxdb3:8181/api/v3/write_lp?precision=millisecond"
+        NOW=$$(date +%s)000
+        curl -sf -X POST "$$W&db=coldchain" -H "Authorization: Bearer $$T" --data-binary \
+          "notifications,device=system,kind=PLATFORM_START,tier=0,reason=init message=\"platform started\" $$NOW
+        ota_events,device=system,phase=schema_init version=\"\",detail=\"table initialised\",running=\"\" $$NOW
+        alerts,device=system,from=INIT,to=NORMAL,reason=schema_init temp_c=0,seq=0i $$NOW"
+        curl -sf -X POST "$$W&db=audit" -H "Authorization: Bearer $$T" --data-binary \
+          "audit,actor=system,action=platform_start,device=system detail=\"stack started\",source_ip=\"\" $$NOW"
+        echo "[influx-init] schemas initialised"
+    restart: "no"
+    logging: *logging
+
+  nodered:
+    image: nodered/node-red:5.0.9
+    depends_on:
+      mosquitto: { condition: service_healthy }
+      influx-init: { condition: service_completed_successfully }
+    ports:
+      - "1880:1880"
+    environment:
+      TZ: Asia/Karachi
+      FLOWS: /flows/flows.json   # image passes $FLOWS on the command line (overrides settings.flowFile)
+      ESCALATE_T2_S: "60"
+      ESCALATE_T3_S: "180"
+    volumes:
+      - ./nodered/settings.js:/data/settings.js:ro
+      - ./nodered/flows:/flows
+      - ./pki/out:/pki:ro
+      - ./secrets:/run/secrets-local:ro
+      - nodered-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:1880/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    depends_on:
+      influx-init: { condition: service_completed_successfully }
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets-local/grafana_admin_password.txt
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/coldchain-fleet.json
+      GF_DATE_FORMATS_DEFAULT_TIMEZONE: browser
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./secrets:/run/secrets-local:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    logging: *logging
+
+  dashboard:
+    build: ./dashboard
+    depends_on:
+      mosquitto: { condition: service_healthy }
+    ports:
+      - "8080:8080"
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      PKI_DIR: /pki
+    volumes:
+      - ./pki/out:/pki:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8080/healthz')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+
+  ota:
+    image: nginx:1.29-alpine
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    ports:
+      - "8443:8443"            # HTTPS+mTLS firmware downloads (ESP32 via host.wokwi.internal)
+    volumes:
+      - ./ota/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ota/www:/srv/firmware:ro
+      - ./pki/out:/pki:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pidof nginx >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    logging: *logging
+
+  fleet-sim:
+    # 8 simulated vans (van-03..van-10). van-01/van-02 are the Wokwi ESP32 nodes.
+    build: ./fleet
+    depends_on:
+      mosquitto: { condition: service_healthy }
+      nodered: { condition: service_healthy }
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      PKI_DIR: /pki
+      VANS: van-03..van-10
+      INTERVAL_S: "2"
+      CHAOS: "1"
+    volumes:
+      - ./pki/out:/pki:ro
+    restart: unless-stopped
+    logging: *logging
+
+  bench:
+    # Protocol benchmarks (not started by default):  docker compose --profile bench run --rm bench
+    profiles: ["bench"]
+    build: ./bench
+    depends_on:
+      mosquitto: { condition: service_healthy }
+    cap_add: [NET_ADMIN]       # tc-netem packet-loss emulation inside this container only
+    environment:
+      MQTT_HOST: mosquitto
+      PKI_DIR: /pki
+      OUT_DIR: /results
+    volumes:
+      - ./pki/out:/pki:ro
+      - ./bench/results:/results
+
+volumes:
+  grafana-data:
+  mosquitto-data:
+  influx-data:
+  nodered-data:
