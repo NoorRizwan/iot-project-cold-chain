@@ -25,6 +25,14 @@ in `PENDING_VERIFY`; it must reconnect to the broker within 90 s, otherwise
 `esp_ota_mark_app_invalid_rollback_and_reboot()` runs and the bootloader restores the old slot.
 `verifyRollbackLater()` returns true so the Arduino core doesn't auto-confirm the image.
 
+## What we learned making OTA work in simulation (good viva material)
+* **One TLS session at a time:** a classic ESP32 has heap for one mbedTLS session (~40 KB). The firmware pauses
+  MQTT during the download (retained `reason:"ota"` status first) and buffers alerts; error `-0x7F00` = out of memory.
+* **Port clash:** on Windows another program held `[::1]:8443`, so the ESP32 reached it instead of Docker
+  (`-0x7280`, connection closed mid-handshake). Fix: OTA on host port **18443** (found with `netstat`).
+* **Gateway buffering:** nginx sent 1.27 MB instantly; Wokwi buffered it and the connection was dropped after
+  nginx's 75 s keep-alive timeout. Fix: `limit_rate 32k` and longer timeouts in `ota/nginx.conf`.
+
 ## CI/CD (`.github/workflows/ci.yml`, `release.yml`)
 Jobs: native firmware unit tests (Unity, mocked HAL) → ESP32 builds (incl. the fault-injected image) with
 artifacts; Python tests; TinyML retrain with an accuracy gate; **full-stack E2E** (`docker compose up` +
@@ -50,5 +58,6 @@ bash tools/smoke_test.sh
 pip install -r tools/requirements.txt
 python tools/ota_release.py van-01 1.1.0              # needs the Wokwi van-01 running
 python tools/ota_release.py van-01 1.2.0 --faulty     # rollback demo
+# On Windows: py tools\ota_release.py ... --no-build --bin firmware\.pio\ota-images\<image>.bin (see README §3)
 bash tools/revoke.sh van-07
 ```

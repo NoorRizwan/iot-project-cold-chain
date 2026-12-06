@@ -162,9 +162,9 @@ HTTPS with mutual TLS.
 \draw[arr] (mq) -- node[above, font=\tiny]{mTLS MQTT 5} (nr);
 \draw[arr] (nr) -- node[above, font=\tiny]{line protocol} (db);
 \draw[arr] (db) -- node[above, font=\tiny, sloped]{SQL} (gf);
-\draw[arr] (mq.north) to[bend left=18] node[above, font=\tiny]{read-only identity} (ui.north west);
+\draw[arr] ([yshift=-3mm]mq.east) -- ++(4mm,0) |- ([yshift=-4mm]ci.south -| ui.south) node[pos=0.75, below, font=\tiny]{read-only identity (WebSocket feed)} -- (ui.south);
 \draw[arr, dashed] (gf.north) to[bend right=25] node[above, font=\tiny]{webhook} (nr.north);
-\draw[arr, dashed] (ota.west) -- ++(-6mm,0) |- node[pos=0.25, left, font=\tiny]{signed image} (w1.east);
+\draw[arr, dashed] (ota.west) -- ++(-6mm,0) |- node[pos=0.12, left, font=\tiny, align=right]{signed\\image} (w1.east);
 \draw[arr, dashed] (ci) -- (ota);
 \begin{scope}[on background layer]
 \node[lay, fit=(w1)(sim)] (l1) {}; \node[lbl, above=0mm of l1] {Perception / edge};
@@ -385,7 +385,7 @@ audit (audit, 365\,d) & actor, action, device & detail, source\_ip \\
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.78\textwidth]{grafana_fleet.png}
+\includegraphics[width=0.86\textwidth]{grafana_fleet.png}
 \caption{Grafana operations dashboard provisioned as code: KPI tiles, live fleet table with FSM state,
 compartment temperature against the WHO band, per-van FSM state timeline, on-device TinyML anomaly score and
 end-to-end latency (45-minute soak with chaos injection).}
@@ -394,7 +394,7 @@ end-to-end latency (45-minute soak with chaos injection).}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.78\textwidth]{live_dashboard.png}
+\includegraphics[width=0.86\textwidth]{live_dashboard.png}
 \caption{Live WebSocket fleet UI. Cards show per-van state, temperature sparkline against the safe band,
 actuator and buffer status; the event feed shows FSM transitions, LWT incidents, buffer replay and tiered
 escalations (T1--T3).}
@@ -438,7 +438,13 @@ the bootloader restores the previous slot. The previous image then reports \text
 deliberately broken build (\texttt{van-01-faulty}) demonstrates this path. A classic ESP32 has heap for only
 one mbedTLS session ($\approx$40\,KB), so the device pauses the MQTT session for the download (posting a
 retained \texttt{reason:"ota"} status first); telemetry and alerts keep accumulating in the store-and-forward
-buffer and are replayed when MQTT resumes. The signing key is separate
+buffer and are replayed when MQTT resumes. Two further issues appeared only when running the real binary
+end to end on the Windows workstation: another process bound \texttt{[::1]:8443}, so the gateway's IPv6
+loopback connection reached it instead of Docker (the handshake ended with \texttt{MBEDTLS\_ERR\_SSL\_CONN\_EOF};
+fixed by moving the host port to 18443), and the simulator gateway buffered the whole 1.27\,MB response, so
+nginx's 75\,s keep-alive timeout cut the stream at about 75\,\%; pacing the server (\texttt{limit\_rate} 32\,KB/s)
+fixed it. With these changes the device installed and committed v1.1.0 and rolled back a fault-injected
+v1.2.0 automatically. The signing key is separate
 from all TLS keys and lives only in the CI secret store. Fig.~\ref{fig:ota} summarises the protocol.
 
 \begin{figure}[t]
@@ -484,9 +490,10 @@ I10 Physical hardening & Future: Secure Boot v2, flash encryption \\
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.6\textwidth]{vscode_wokwi.png}
-\caption{Development workstation: VS Code with the project repository (left), the van-01 ESP32 node in the
-Wokwi simulator (top) and its serial monitor during an FSM excursion (bottom).}
+\includegraphics[width=0.86\textwidth]{vscode_wokwi_ota.png}
+\caption{Development workstation (Windows): the repository in VS Code, the van-01 ESP32 in the Wokwi simulator, and the
+terminal running \texttt{ota\_release.py}: v1.1.0 is downloaded, verified and committed in slot \texttt{app1}; the
+fault-injected v1.2.0 fails its self-test and the bootloader rolls back to v1.1.0.}
 \label{fig:workstation}
 \end{figure*}
 

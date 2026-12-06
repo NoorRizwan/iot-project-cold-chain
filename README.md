@@ -150,6 +150,10 @@ python tools/ota_release.py van-01 1.1.0
 python tools/ota_release.py van-01 1.1.1 --tamper
 # Broken firmware: the device boots it, fails the 90 s self-test, and the bootloader rolls back
 python tools/ota_release.py van-01 1.2.0 --faulty
+# Windows without a local PlatformIO build: publish the prebuilt images instead (py = Python launcher)
+#   py tools\ota_release.py van-01 1.1.0 --no-build --bin firmware\.pio\ota-images\van-01-1.1.0.bin
+#   py tools\ota_release.py van-01 1.2.0 --no-build --bin firmware\.pio\ota-images\van-01-1.2.0-faulty.bin --faulty
+# Keep the VS Code window visible during an update: Wokwi pauses the simulation when it is hidden.
 
 # Certificate revocation: van-07 is cut off at the TLS layer
 bash tools/revoke.sh van-07
@@ -200,4 +204,6 @@ report/       IEEE-format LaTeX report (upload this folder to Overleaf)
 | Firmware build: `PKI material not found` | run `docker compose up -d --build` first (it creates `pki/out/`) |
 | A Grafana panel says "table not found" | wait for the first data (about 30 s after start) |
 | Windows: `bad interpreter` / `\r` errors | clone with Git ≥ 2.40 (`.gitattributes` forces LF), or run `git config core.autocrlf false` and re-clone |
+| OTA fails with `ESP_ERR_HTTP_CONNECT` / `mbedtls_ssl_handshake returned -0x7280` | another program holds `[::1]:<port>`: check with `netstat -ano \| findstr :18443` and move the OTA port (`docker-compose.yml`, `--ota-port`) |
+| OTA stops at 75 % with `ESP_FAIL` | the simulation was paused (window hidden) or nginx closed the connection; keep Wokwi visible (nginx already paces downloads) |
 | Reset everything | `docker compose down -v && rm -rf pki/out secrets/*.txt secrets/*.json` |
