@@ -17,8 +17,7 @@
 \raggedbottom
 \begin{document}
 
-\title{Zero-Trust Cold-Chain Monitoring for Vaccine Logistics:\\
-An End-to-End Simulated IoT Platform with On-Device TinyML,\\ mTLS and Signed A/B OTA Updates}
+\title{Zero-Trust Cold-Chain Monitoring\\ for Vaccine Logistics: An End-to-End Simulated\\ IoT Platform with On-Device TinyML, mTLS\\ and Signed A/B OTA Updates}
 
 \author{
 \IEEEauthorblockN{Noor Rizwan (BSSE23042), Tehreem (BSSE23086), Abdullah (BSSE23070), Menahil (BSSE23071)}
@@ -404,11 +403,14 @@ escalations (T1--T3).}
 %=============================================================================
 \section{Security and Lifecycle Management (CLO-4)}
 \subsection{PKI and zero-trust messaging}
-An offline root CA (ECDSA P-256, \texttt{pathlen:0}) issues server certificates with
+A root CA (ECDSA P-256, \texttt{pathlen:0}), generated once by the setup container, issues server certificates with
 \texttt{serverAuth} and client certificates with \texttt{clientAuth} for ten devices and four services.
 Mosquitto requires a client certificate on its only listener, maps the certificate CN to the MQTT username
 and applies a least-privilege ACL: a device may only publish to its own subtree and read its own commands,
 and the dashboard identity is read-only. Revocation uses a CRL enforced by both the broker and the OTA server.
+Key custody follows least privilege: every container receives only the CA certificate and its own key pair;
+the CA key and the OTA signing key stay on the operator host and are mounted into no running service, which
+the end-to-end test asserts.
 Table~\ref{tab:stride} maps STRIDE threats to these controls; the threat model in the repository also covers
 the OWASP IoT Top~10~\cite{owasp}.
 
@@ -445,7 +447,8 @@ fixed by moving the host port to 18443), and the simulator gateway buffered the 
 nginx's 75\,s keep-alive timeout cut the stream at about 75\,\%; pacing the server (\texttt{limit\_rate} 32\,KB/s)
 fixed it. With these changes the device installed and committed v1.1.0 and rolled back a fault-injected
 v1.2.0 automatically. The signing key is separate
-from all TLS keys and lives only in the CI secret store. Fig.~\ref{fig:ota} summarises the protocol.
+from all TLS keys; tagged releases are signed in CI from a repository secret, and demo releases on the
+operator workstation, never by the OTA server. Fig.~\ref{fig:ota} summarises the protocol.
 
 \begin{figure}[t]
 \centering
@@ -502,7 +505,7 @@ Every push triggers six GitHub Actions jobs: (1)~25 Unity tests of the firmware 
 objects, including injected sensor failures, clock wrap-around and a golden-vector test proving C++/Python
 feature parity; (2)~ESP32 builds of all three firmware variants; (3)~Python unit tests; (4)~model
 retraining with an accuracy gate ($\ge$90\,\%) and validation on firmware-generated signals; (5)~a full
-\texttt{docker compose} end-to-end test with 20 assertions (health, ingestion, pseudonymisation, mTLS
+\texttt{docker compose} end-to-end test with 21 assertions (health, ingestion, pseudonymisation, mTLS
 rejection, ACL spoofing, API authentication, audit, OTA mTLS, Grafana, WebSocket UI); and (6)~a check that no
 private key is committed. Version tags build, sign and publish release images. Table~\ref{tab:tests}
 groups the automated checks.
@@ -518,7 +521,7 @@ Controller + mocks & 4 & 3 failed DHT reads $\Rightarrow$ fail-safe; single glit
 Buffer / features / ML & 6 & FIFO + drop-oldest; golden vector C++ = Python; Goertzel; synth signatures; debouncer \\
 Contract / OTA logic & 4 & JSON schema, NaN $\rightarrow$ null, overflow; semver anti-downgrade \\
 Python (sim, UI) & 23 & FSM mirror, ring buffer, stale replay ignored, LWT \\
-Stack E2E & 20 & health, ingest, GDPR, mTLS, ACL, API, audit, OTA mTLS, Grafana, UI \\
+Stack E2E & 21 & health, ingest, GDPR, mTLS, ACL, key custody, API, audit, OTA mTLS, Grafana, UI \\
 \bottomrule
 \end{tabular}
 \end{table}

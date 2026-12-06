@@ -38,6 +38,13 @@ the control loop stays responsive). Replayed messages carry `"buffered":true` an
 timestamp, so InfluxDB stores them at the correct time, and the live UI ignores stale replays.
 
 ## Likely viva questions
+* *QoS 0 delivered more at ~2 s link up-time (82 %) than at ~5 s (64 %). Why isn't it monotonic?* Each
+  setting was run once with random (exponential) up-times, so the number of in-flight messages lost per cut
+  varies run to run; QoS 0 loss depends on how many messages happen to be in flight when the link drops, not
+  only on how often it drops. The robust conclusion is the comparison: QoS 0 always loses some, QoS 1 never
+  did. With more time we would repeat each setting and report mean ± standard deviation.
+* *Are the two Wokwi vans one simulation?* No, each ESP32 runs in its own Wokwi instance with its own
+  identity; they only meet at the broker, exactly like real vans.
 * *Why not CoAP?* Pub/sub fan-out to several consumers (Node-RED, dashboard), retained state, LWT and
   broker-side ACLs. CoAP over DTLS would suit very constrained, sleepy nodes; our vans have continuous power.
 * *Clean session?* Node-RED uses a persistent session (`cleansession=false`, expiry 3600 s) so it doesn't miss

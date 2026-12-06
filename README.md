@@ -73,7 +73,8 @@ docker compose logs setup        # prints the generated passwords (also stored i
 ```
 
 The first start generates a fresh PKI (root CA, broker, OTA server, 10 device and 4 service certificates, CRL,
-OTA signing key) and every password and token. Nothing secret is stored in git.
+OTA signing key) and every password and token. Nothing secret is stored in git. Each container mounts only
+the CA certificate and its own key pair; the CA key and the OTA signing key are never mounted into a service.
 
 | Service | URL | Login |
 |---|---|---|
@@ -87,7 +88,7 @@ Within about 30 seconds, 8 simulated vans are streaming data. The simulator rand
 compressor failures and WAN blackouts, so the FSM, the escalation chain and the offline buffering are all
 visible without any manual steps.
 
-Verify everything with the end-to-end test (19+ checks):
+Verify everything with the end-to-end test (21 checks):
 
 ```bash
 bash tools/smoke_test.sh

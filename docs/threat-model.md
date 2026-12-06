@@ -35,6 +35,14 @@ and platform availability.
 | I9 | Insecure default settings | `allow_anonymous false`, Grafana sign-up/anonymous off, Node-RED editor protected |
 | I10 | Lack of physical hardening | Out of scope for simulation; production: flash encryption + secure boot v2 |
 
+## Key custody (least privilege)
+Each container receives only `ca.crt` and its own key pair (see the per-file mounts in `docker-compose.yml`).
+The root CA key (`pki/out/ca.key`) and the OTA signing key (`pki/out/ota-signing/ota_sign.key`) stay on the
+operator host: only the one-shot `setup` container (PKI generation, revocation) and `tools/ota_release.py`
+use them. A compromised broker, Node-RED, dashboard or OTA server can therefore neither issue certificates
+nor sign firmware. `tools/smoke_test.sh` asserts that no running service can see these keys. Tagged releases
+are signed in GitHub Actions from the `OTA_SIGNING_KEY` repository secret.
+
 ## Known limitations (development trade-offs, stated honestly)
 * **Key file permissions:** private keys are mode 644 so non-root containers can read them on Linux hosts.
   Production: per-service Docker secrets / Vault, keys generated on the device and never exported.

@@ -43,10 +43,17 @@ services:
         exec /usr/sbin/mosquitto -c /run/mq/mosquitto.conf
     volumes:
       - ./broker:/config-src:ro
-      - ./pki/out:/pki:ro
+      # Least privilege: only public CA material and the broker's own key pair. The CA key and the
+      # OTA signing key in pki/out/ are never mounted into a running service.
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/crl.pem:/pki/crl.pem:ro
+      - ./pki/out/servers/broker.crt:/pki/servers/broker.crt:ro
+      - ./pki/out/servers/broker.key:/pki/servers/broker.key:ro
+      - ./pki/out/services/dashboard.crt:/pki/services/dashboard.crt:ro   # read-only identity for the healthcheck
+      - ./pki/out/services/dashboard.key:/pki/services/dashboard.key:ro
       - mosquitto-data:/mosquitto/data
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 8883 --cafile /pki/ca.crt --cert /pki/services/ops.crt --key /pki/services/ops.key -t 'coldchain/v1/healthcheck/status' -W 2 -E || exit 1"]
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 8883 --cafile /pki/ca.crt --cert /pki/services/dashboard.crt --key /pki/services/dashboard.key -t 'coldchain/v1/healthcheck/status' -W 2 -E || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -125,7 +132,9 @@ services:
     volumes:
       - ./nodered/settings.js:/data/settings.js:ro
       - ./nodered/flows:/flows
-      - ./pki/out:/pki:ro
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/services/nodered.crt:/pki/services/nodered.crt:ro
+      - ./pki/out/services/nodered.key:/pki/services/nodered.key:ro
       - ./secrets:/run/secrets-local:ro
       - nodered-data:/data
     healthcheck:
@@ -178,7 +187,9 @@ services:
       MQTT_PORT: "8883"
       PKI_DIR: /pki
     volumes:
-      - ./pki/out:/pki:ro
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/services/dashboard.crt:/pki/services/dashboard.crt:ro
+      - ./pki/out/services/dashboard.key:/pki/services/dashboard.key:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8080/healthz')\""]
       interval: 15s
@@ -198,7 +209,11 @@ services:
     volumes:
       - ./ota/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./ota/www:/srv/firmware:ro
-      - ./pki/out:/pki:ro
+      # TLS material only: the OTA signing key is NOT here, so a compromised server cannot sign firmware
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/crl.pem:/pki/crl.pem:ro
+      - ./pki/out/servers/ota.crt:/pki/servers/ota.crt:ro
+      - ./pki/out/servers/ota.key:/pki/servers/ota.key:ro
     healthcheck:
       test: ["CMD-SHELL", "pidof nginx >/dev/null || exit 1"]
       interval: 15s
@@ -221,7 +236,8 @@ services:
       INTERVAL_S: "2"
       CHAOS: "1"
     volumes:
-      - ./pki/out:/pki:ro
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/devices:/pki/devices:ro   # the simulator plays the vans, so it holds device identities
     restart: unless-stopped
     logging: *logging
 
@@ -237,8 +253,20 @@ services:
       PKI_DIR: /pki
       OUT_DIR: /results
     volumes:
-      - ./pki/out:/pki:ro
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/services/bench.crt:/pki/services/bench.crt:ro
+      - ./pki/out/services/bench.key:/pki/services/bench.key:ro
       - ./bench/results:/results
+
+  mqtt-cli:
+    # Operator/test client used by tools/smoke_test.sh (not started by default).
+    profiles: ["tools"]
+    image: eclipse-mosquitto:2.1.4-alpine
+    entrypoint: []
+    volumes:
+      - ./pki/out/ca.crt:/pki/ca.crt:ro
+      - ./pki/out/devices:/pki/devices:ro
+      - ./pki/out/services:/pki/services:ro
 
 volumes:
   grafana-data:

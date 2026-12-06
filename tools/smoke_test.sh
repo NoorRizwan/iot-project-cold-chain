@@ -41,13 +41,16 @@ check "driver id pseudonymised (no raw DRV- ids stored)" \
   '[[ "$(q coldchain "SELECT count(*) FROM telemetry WHERE driver_pid LIKE '"'"'DRV-%'"'"'" | tr -d "\r")" == "0" ]]'
 
 echo "== broker security"
-MS="docker compose exec -T mosquitto"
+# Test client in its own container: the broker container holds no other identities
+MS="docker compose run --rm --no-deps -T mqtt-cli"
+check "no private CA/signing key mounted in any running service" \
+  '! docker compose exec -T mosquitto test -e /pki/ca.key && ! docker compose exec -T ota test -e /pki/ota-signing/ota_sign.key && ! docker compose exec -T nodered test -e /pki/ca.key'
 check "client without certificate is rejected" \
-  '! $MS mosquitto_pub -h localhost -p 8883 --cafile /pki/ca.crt -t x -m y -q 1 >/dev/null 2>&1'
+  '! $MS mosquitto_pub -h mosquitto -p 8883 --cafile /pki/ca.crt -t x -m y -q 1 >/dev/null 2>&1'
 check "van-03 cannot spoof van-04 (ACL)" \
-  '$MS mosquitto_pub -V 5 -h localhost -p 8883 --cafile /pki/ca.crt --cert /pki/devices/van-03.crt --key /pki/devices/van-03.key -t coldchain/v1/van-04/telemetry -m spoof -q 1 2>&1 | grep -q "Not authorized"'
+  '$MS mosquitto_pub -V 5 -h mosquitto -p 8883 --cafile /pki/ca.crt --cert /pki/devices/van-03.crt --key /pki/devices/van-03.key -t coldchain/v1/van-04/telemetry -m spoof -q 1 2>&1 | grep -q "Not authorized"'
 check "dashboard identity is read-only (cannot send commands)" \
-  '$MS mosquitto_pub -V 5 -h localhost -p 8883 --cafile /pki/ca.crt --cert /pki/services/dashboard.crt --key /pki/services/dashboard.key -t coldchain/v1/van-03/cmd/reboot -m x -q 1 2>&1 | grep -q "Not authorized"'
+  '$MS mosquitto_pub -V 5 -h mosquitto -p 8883 --cafile /pki/ca.crt --cert /pki/services/dashboard.crt --key /pki/services/dashboard.key -t coldchain/v1/van-03/cmd/reboot -m x -q 1 2>&1 | grep -q "Not authorized"'
 
 echo "== operator API + audit"
 KEY=$(cat secrets/ops_api_key.txt)

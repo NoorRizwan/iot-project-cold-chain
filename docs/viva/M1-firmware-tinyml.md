@@ -33,6 +33,10 @@
    400 Hz resonance). A real build swaps in an MPU6050 driver; nothing above the HAL changes.
 
 ## Likely viva questions
+* *The catalog lists Edge Impulse; why TensorFlow?* Edge Impulse is a hosted front-end to the same
+  toolchain (Keras → int8 TFLite → TFLite Micro). Training directly in TensorFlow 2.22 keeps the pipeline
+  reproducible in CI (retrain + accuracy gate on every push) and lets a golden-vector test prove the C++
+  features match Python. The deployed artefact is the same kind Edge Impulse would export.
 * *Why FreeRTOS tasks instead of `loop()`?* Deterministic periods, priorities (safety above comms), and a
   slow TLS reconnect can't block the alarm.
 * *Why int8?* About 4× smaller than float32, uses integer DSP paths on the ESP32, and accuracy loss here is 0.0 pp.
