@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "device_secrets.h"
+#include "net.h"
 #include "telemetry.h"
 
 // Tell the Arduino core NOT to auto-confirm a freshly updated image; we confirm it ourselves
@@ -81,6 +82,14 @@ bool verify_signature(const uint8_t digest[32], const char* sig_b64) {
     return ok;
 }
 
+[[noreturn]] void fail(const Job& j, const char* why, const char* phase = "failed") {
+    net::resume_mqtt();                       // status is buffered and flushed on reconnect
+    status(phase, j.version, why);
+    g_busy = false;
+    vTaskDelete(nullptr);
+    for (;;) {}
+}
+
 void ota_task(void*) {
     Job& j = g_job;
     esp_http_client_config_t http = {};
@@ -95,8 +104,9 @@ void ota_task(void*) {
 
     esp_https_ota_handle_t h = nullptr;
     status("downloading", j.version, j.url);
+    net::suspend_mqtt();                      // one TLS session at a time (heap)
     esp_err_t err = esp_https_ota_begin(&cfg, &h);
-    if (err != ESP_OK) { status("failed", j.version, esp_err_to_name(err)); g_busy = false; vTaskDelete(nullptr); }
+    if (err != ESP_OK) { fail(j, esp_err_to_name(err)); }
 
     int last_pct = -1;
     while ((err = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
@@ -106,30 +116,30 @@ void ota_task(void*) {
         vTaskDelay(1);   // yield: control/sensor tasks keep running during the download
     }
     if (err != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
-        status("failed", j.version, esp_err_to_name(err));
-        esp_https_ota_abort(h); g_busy = false; vTaskDelete(nullptr);
+        esp_https_ota_abort(h); fail(j, esp_err_to_name(err));
     }
 
     const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
     const size_t len = esp_https_ota_get_image_len_read(h);
     uint8_t digest[32];
     if (!partition_sha256(target, len, digest) || !hex_eq(digest, j.sha256)) {
-        status("rejected", j.version, "sha256 mismatch");
-        esp_https_ota_abort(h); g_busy = false; vTaskDelete(nullptr);
+        esp_https_ota_abort(h); fail(j, "sha256 mismatch", "rejected");
     }
     if (!verify_signature(digest, j.sig)) {
-        status("rejected", j.version, "invalid ECDSA signature");
-        esp_https_ota_abort(h); g_busy = false; vTaskDelete(nullptr);
+        esp_https_ota_abort(h); fail(j, "invalid ECDSA signature", "rejected");
     }
     err = esp_https_ota_finish(h);           // validates image header + switches boot slot
-    if (err != ESP_OK) { status("failed", j.version, esp_err_to_name(err)); g_busy = false; vTaskDelete(nullptr); }
+    if (err != ESP_OK) { fail(j, esp_err_to_name(err)); }
 
     Preferences prefs;
     prefs.begin("ota", false);
     prefs.putString("expect", j.version);    // lets the new image confirm what it is
     prefs.end();
+    net::resume_mqtt();
     status("verified", j.version, target->label);
-    vTaskDelay(pdMS_TO_TICKS(1500));          // let the status message leave the outbox
+    // Reconnect and drain the buffer (incl. 'verified') before rebooting into the new slot
+    for (int i = 0; i < 300 && !(net::connected() && net::buffered() == 0); ++i) vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(1500));          // let the last message leave the outbox
     esp_restart();
 }
 
@@ -154,8 +164,8 @@ void on_healthy() {
     reported = true;
     Preferences prefs;
     prefs.begin("ota", false);
-    const String expect = prefs.getString("expect", "");
-    const String rb_seen = prefs.getString("rb_seen", "");
+    const String expect = prefs.isKey("expect") ? prefs.getString("expect", "") : String();
+    const String rb_seen = prefs.isKey("rb_seen") ? prefs.getString("rb_seen", "") : String();
     if (g_pending) {
         esp_ota_mark_app_valid_cancel_rollback();
         g_confirmed = true;

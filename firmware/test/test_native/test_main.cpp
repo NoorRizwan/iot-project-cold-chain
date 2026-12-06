@@ -99,6 +99,16 @@ void test_fsm_anomaly_only_pre_alert() {
     TEST_ASSERT_EQUAL(Reason::COMPRESSOR_ANOMALY, f.reason());
 }
 
+void test_fsm_anomaly_never_escalates_or_blocks_recovery() {
+    ColdChainFsm f;
+    f.step(in(13), 0);                         // BREACH
+    f.step(in(5, false, true), 1000);          // temperature fine, compressor worn
+    TEST_ASSERT_EQUAL(State::RECOVERY, f.state());
+    f.step(in(5, false, true), 2000);
+    TEST_ASSERT_EQUAL(State::PRE_ALERT, f.state());
+    TEST_ASSERT_EQUAL(Reason::COMPRESSOR_ANOMALY, f.reason());
+}
+
 void test_fsm_compressor_hysteresis() {
     ColdChainFsm f;
     f.step(in(6.2f), 0);
@@ -305,6 +315,7 @@ int main() {
     RUN_TEST(test_fsm_door_warn_then_breach);
     RUN_TEST(test_fsm_recovery_window_and_relapse);
     RUN_TEST(test_fsm_anomaly_only_pre_alert);
+    RUN_TEST(test_fsm_anomaly_never_escalates_or_blocks_recovery);
     RUN_TEST(test_fsm_compressor_hysteresis);
     RUN_TEST(test_fsm_millis_rollover_safe);
     RUN_TEST(test_fsm_no_duplicate_transition);

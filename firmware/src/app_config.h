@@ -31,7 +31,7 @@ constexpr uint32_t kVibPeriodMs = 2000;        // one 256-sample window -> infer
 constexpr uint32_t kDisplayPeriodMs = 500;
 constexpr uint32_t kOtaSelfTestMs = 90000;     // new image must prove itself within 90 s
 constexpr uint16_t kMqttPort = 8883;
-constexpr uint16_t kOtaPort = 8443;
+constexpr uint16_t kOtaPort = 18443;   // host port; the URL comes from the signed manifest
 constexpr int kKeepaliveS = 15;                // LWT fires ~1.5x keepalive after link loss
 constexpr int kPayloadMax = 640;
 }  // namespace app

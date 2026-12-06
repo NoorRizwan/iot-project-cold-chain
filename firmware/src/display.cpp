@@ -15,7 +15,7 @@ bool ok = false;
 }  // namespace
 
 bool begin(int sda, int scl) {
-    Wire.begin(sda, scl);
+    Wire.setPins(sda, scl);       // the SSD1306 driver calls Wire.begin() itself
     ok = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
     if (ok) {
         oled.clearDisplay();

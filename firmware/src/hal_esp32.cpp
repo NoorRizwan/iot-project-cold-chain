@@ -3,7 +3,10 @@
 
 #include "hal_esp32.h"
 
-void Esp32Climate::begin(int pin) { dht_.setup(pin, DHTesp::DHT22); }
+void Esp32Climate::begin(int pin) {
+    pinMode(pin, INPUT_PULLUP);   // register the pin as GPIO before the DHT driver toggles it
+    dht_.setup(pin, DHTesp::DHT22);
+}
 
 cc::ClimateReading Esp32Climate::read() {
     // The DHT22 needs >= 2 s between conversions; polling faster returns errors.
@@ -23,8 +26,8 @@ bool Esp32Door::is_open() { return digitalRead(pin_) == HIGH; }
 
 void KnobVibration::begin(int adc_pin) {
     pin_ = adc_pin;
-    analogReadResolution(12);
-    analogSetPinAttenuation(pin_, ADC_11db);
+    analogReadResolution(12);     // default attenuation (11 dB) already covers 0-3.3 V
+    analogRead(pin_);             // attach the pin to the ADC once
 }
 
 bool KnobVibration::sample(float* out, int n, float fs) {

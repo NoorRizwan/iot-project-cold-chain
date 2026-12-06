@@ -126,7 +126,9 @@ class ColdChainFSM:
     # ---- public API ---------------------------------------------------------
     def step(self, i: Inputs, now: int) -> Transition | None:
         critical, warning = self._evaluate(i, now)
-        violation = critical or warning
+        # compressor anomaly = maintenance warning: PRE_ALERT at most, never blocks recovery
+        maintenance_only = warning == "COMPRESSOR_ANOMALY"
+        cold_chain_warning = warning if not maintenance_only else None
         t: Transition | None = None
 
         if self.state in (State.NORMAL, State.PRE_ALERT):
@@ -137,14 +139,16 @@ class ColdChainFSM:
             else:
                 t = self._go(State.NORMAL, "OK", now)
         elif self.state == State.BREACH:
-            if critical or warning:
+            if critical or cold_chain_warning:
                 t = self._go(State.BREACH, critical or self.reason, now)
             else:
                 self._clear_since = now
                 t = self._go(State.RECOVERY, "CONDITIONS_CLEARED", now)
         elif self.state == State.RECOVERY:
-            if violation:
-                t = self._go(State.BREACH, critical or warning or "RELAPSE", now)
+            if critical or cold_chain_warning:
+                t = self._go(State.BREACH, critical or cold_chain_warning, now)
+            elif maintenance_only:
+                t = self._go(State.PRE_ALERT, "COMPRESSOR_ANOMALY", now)
             elif self._clear_since is not None and now - self._clear_since >= self.th.recovery_ms:
                 t = self._go(State.NORMAL, "OK", now)
 

@@ -73,6 +73,10 @@ Transition ColdChainFsm::step(const Inputs& in, uint32_t now) {
     const Eval e = evaluate(in, now);
     const bool critical = e.critical != Reason::OK;
     const bool warning = e.warning != Reason::OK;
+    // A compressor anomaly is a maintenance warning: it may raise PRE_ALERT, but it must never
+    // escalate to BREACH or keep a van in BREACH/RECOVERY once temperature and door are fine.
+    const bool maintenance_only = e.warning == Reason::COMPRESSOR_ANOMALY;
+    const bool cold_chain_warning = warning && !maintenance_only;
     Transition t;
 
     switch (state_) {
@@ -83,11 +87,12 @@ Transition ColdChainFsm::step(const Inputs& in, uint32_t now) {
             else t = go(State::NORMAL, Reason::OK, now);
             break;
         case State::BREACH:
-            if (critical || warning) t = go(State::BREACH, critical ? e.critical : reason_, now);
+            if (critical || cold_chain_warning) t = go(State::BREACH, critical ? e.critical : reason_, now);
             else { clear_since_ = now; t = go(State::RECOVERY, Reason::CONDITIONS_CLEARED, now); }
             break;
         case State::RECOVERY:
-            if (critical || warning) t = go(State::BREACH, critical ? e.critical : e.warning, now);
+            if (critical || cold_chain_warning) t = go(State::BREACH, critical ? e.critical : e.warning, now);
+            else if (maintenance_only) t = go(State::PRE_ALERT, Reason::COMPRESSOR_ANOMALY, now);
             else if (now - clear_since_ >= th_.recovery_ms) t = go(State::NORMAL, Reason::OK, now);
             break;
     }

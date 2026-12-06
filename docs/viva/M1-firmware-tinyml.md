@@ -8,16 +8,16 @@
    ring buffer, vibration features, JSON. `src/` binds the HAL to real drivers (`hal_esp32.cpp`: DHT22,
    switches, relay, LEDC buzzer, ADC). The same core runs in the native unit tests with mocks
    (`test/test_native/mocks.h`). That is the whole point of a HAL.
-2. **FreeRTOS tasks** (`main.cpp`): control (prio 4, 1 s, core 1), vibration/TinyML (prio 3, 2 s, core 1),
+2. **FreeRTOS tasks** (`main.cpp`) — the task watchdog is reconfigured (30 s, idle tasks not monitored) because the TLS handshake is CPU-bound for seconds on the simulator: control (prio 4, 1 s, core 1), vibration/TinyML (prio 3, 2 s, core 1),
    display (prio 1), comms (prio 2, core 0 next to Wi-Fi). Periodic work uses `vTaskDelayUntil` (no drift,
    no `delay()`). Data moves through queues (`g_out`, `g_cmds`) and a mutex-protected snapshot. `loop()`
    deletes itself.
 3. **FSM** (`fsm.cpp`): NORMAL → PRE_ALERT (out of 2–8 °C, door ajar, compressor anomaly) → BREACH
    (excursion > 20 s, ≥ 12 °C, ≤ 0 °C, door > 30 s, sensor fault) → RECOVERY (must stay clear for 15 s)
-   → NORMAL. A violation during RECOVERY goes straight back to BREACH (hysteresis, no flapping).
+   → NORMAL. A temperature/door violation during RECOVERY goes straight back to BREACH (hysteresis, no flapping); a compressor anomaly alone is maintenance → PRE_ALERT, never BREACH.
    It is deterministic: `step(inputs, now_ms)`. Timer arithmetic is `uint32` subtraction, which is safe across
    the 49-day `millis()` wrap (there is a test for it).
-4. **Fail-safe:** a NaN or failed DHT22 read means BREACH `SENSOR_FAULT`, and the compressor **holds** its last
+4. **Fail-safe:** 3 consecutive failed/NaN DHT22 reads mean BREACH `SENSOR_FAULT` (one glitch or the 2 s power-up delay is tolerated), and the compressor **holds** its last
    state (never switched blindly). Freezing (≤ 0 °C) forces the compressor OFF. The compressor thermostat uses
    hysteresis (ON ≥ 6 °C, OFF ≤ 3.5 °C) to avoid short-cycling.
 5. **TinyML pipeline:** 256 samples @ 1 kHz → 8 features (RMS, peak, crest, kurtosis, Goertzel amplitudes at
@@ -43,7 +43,7 @@
 ## Run your part
 ```bash
 cd firmware
-pio test -e native          # 23 unit tests
+pio test -e native          # 25 unit tests
 pio run -e van-01           # build, then start Wokwi
 python ../ml/train.py       # retrain + export the model (needs: pip install -r ../ml/requirements.txt)
 ```

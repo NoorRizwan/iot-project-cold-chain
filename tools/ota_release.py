@@ -70,6 +70,8 @@ def main() -> None:
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--bin", type=Path)
     ap.add_argument("--broker", default=os.getenv("MQTT_HOST", "localhost"))
+    ap.add_argument("--ota-port", type=int, default=int(os.getenv("OTA_PORT", "18443")),
+                    help="host port of the OTA server (docker-compose maps 18443 -> nginx 8443)")
     ap.add_argument("--ota-host", default=os.getenv("OTA_HOST", "host.wokwi.internal"),
                     help="hostname the DEVICE uses to reach the OTA server")
     ap.add_argument("--wait", type=int, default=240, help="seconds to follow ota/status")
@@ -89,7 +91,7 @@ def main() -> None:
     WWW.mkdir(parents=True, exist_ok=True)
     name = f"{a.device}-{a.version}{'-faulty' if a.faulty else ''}.bin"
     (WWW / name).write_bytes(image)
-    manifest = {"version": a.version, "url": f"https://{a.ota_host}:8443/firmware/{name}", "sha256": sha, "sig": sig,
+    manifest = {"version": a.version, "url": f"https://{a.ota_host}:{a.ota_port}/firmware/{name}", "sha256": sha, "sig": sig,
                 "size": len(image), "created": int(time.time())}
     (WWW / f"{name}.json").write_text(json.dumps(manifest, indent=2))
     print(f"[ota] image {name}: {len(image)} B  sha256={sha[:16]}...  signature {len(base64.b64decode(sig))} B")

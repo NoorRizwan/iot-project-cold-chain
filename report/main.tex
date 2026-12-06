@@ -14,6 +14,7 @@
 \usepackage[hidelinks]{hyperref}
 \graphicspath{{figures/}}
 
+\raggedbottom
 \begin{document}
 
 \title{Zero-Trust Cold-Chain Monitoring for Vaccine Logistics:\\
@@ -60,7 +61,7 @@ This report describes \textbf{SP-01}, a complete edge-to-cloud system addressing
 contributions are:
 \begin{itemize}
 \item a hardware-independent firmware core (FSM, HAL, controller, store-and-forward buffer) that runs on
-an ESP32 and, unchanged, in 23 host-side unit tests with mocked sensors;
+an ESP32 and, unchanged, in 25 host-side unit tests with mocked sensors;
 \item an int8 TinyML compressor-health classifier whose feature extractor is proven bit-compatible between
 Python and C++ by a golden-vector test;
 \item a zero-trust messaging design (per-device X.509 identities, certificate CN as MQTT username, topic ACLs,
@@ -151,7 +152,7 @@ HTTPS with mutual TLS.
 \node[box, fill=green!8, below=of w1] (w2) {ESP32 van-02 (Wokwi)};
 \node[box, fill=green!8, below=of w2] (sim) {Fleet simulator\\van-03 \dots van-10};
 \node[box, fill=orange!10, right=16mm of w2] (mq) {Mosquitto 2.1.4\\mTLS :8883 $\cdot$ ACL $\cdot$ CRL\\QoS 1/2 $\cdot$ LWT};
-\node[box, fill=orange!10, below=7mm of mq] (ota) {OTA server (nginx)\\HTTPS + mTLS :8443};
+\node[box, fill=orange!10, below=7mm of mq] (ota) {OTA server (nginx)\\HTTPS + mTLS :18443};
 \node[box, fill=blue!7, right=14mm of mq] (nr) {Node-RED 5\\validate $\cdot$ GDPR $\cdot$ batch\\escalation $\cdot$ API};
 \node[box, fill=blue!7, right=10mm of nr] (db) {InfluxDB 3 Core\\coldchain (30 d)\\audit (365 d)};
 \node[box, fill=purple!8, right=10mm of db, yshift=7mm] (gf) {Grafana 13\\dashboards $\cdot$ alerts};
@@ -232,9 +233,10 @@ deterministic and testable. PRE\_ALERT covers recoverable deviations (temperatur
 door ajar, compressor anomaly); BREACH covers excursions lasting longer than the budget, critical temperatures
 ($\ge$12\,\textdegree C), freezing ($\le$0\,\textdegree C), prolonged door opening and sensor faults.
 RECOVERY requires a stable in-band window before returning to NORMAL; any violation in RECOVERY returns to
-BREACH (hysteresis against flapping). A failed or physically implausible reading is treated as
-\emph{SENSOR\_FAULT}: the system enters BREACH and \emph{holds} the compressor in its last state instead of
-switching it blindly. Timer arithmetic uses unsigned subtraction, which a unit test verifies across the
+BREACH (hysteresis against flapping); a compressor anomaly alone is a maintenance condition and leads to
+PRE\_ALERT, never to BREACH. Three consecutive failed or physically implausible readings are treated as
+\emph{SENSOR\_FAULT} (a single glitch or the DHT22 power-up delay is tolerated): the system enters BREACH and
+\emph{holds} the compressor in its last state instead of switching it blindly. Timer arithmetic uses unsigned subtraction, which a unit test verifies across the
 49-day \texttt{millis()} wrap-around.
 
 \begin{figure}[t]
@@ -383,7 +385,7 @@ audit (audit, 365\,d) & actor, action, device & detail, source\_ip \\
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.86\textwidth]{grafana_fleet.png}
+\includegraphics[width=0.78\textwidth]{grafana_fleet.png}
 \caption{Grafana operations dashboard provisioned as code: KPI tiles, live fleet table with FSM state,
 compartment temperature against the WHO band, per-van FSM state timeline, on-device TinyML anomaly score and
 end-to-end latency (45-minute soak with chaos injection).}
@@ -392,7 +394,7 @@ end-to-end latency (45-minute soak with chaos injection).}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.86\textwidth]{live_dashboard.png}
+\includegraphics[width=0.78\textwidth]{live_dashboard.png}
 \caption{Live WebSocket fleet UI. Cards show per-van state, temperature sparkline against the safe band,
 actuator and buffer status; the event feed shows FSM transitions, LWT incidents, buffer replay and tiered
 escalations (T1--T3).}
@@ -433,7 +435,10 @@ inactive partition, recomputes the SHA-256 of the written partition and verifies
 embedded public key. Only then does it switch the boot partition. The new image starts in
 \texttt{PENDING\_VERIFY} and must reconnect to the broker within 90\,s; otherwise it marks itself invalid and
 the bootloader restores the previous slot. The previous image then reports \texttt{rolled\_back}. A
-deliberately broken build (\texttt{van-01-faulty}) demonstrates this path. The signing key is separate
+deliberately broken build (\texttt{van-01-faulty}) demonstrates this path. A classic ESP32 has heap for only
+one mbedTLS session ($\approx$40\,KB), so the device pauses the MQTT session for the download (posting a
+retained \texttt{reason:"ota"} status first); telemetry and alerts keep accumulating in the store-and-forward
+buffer and are replayed when MQTT resumes. The signing key is separate
 from all TLS keys and lives only in the CI secret store. Fig.~\ref{fig:ota} summarises the protocol.
 
 \begin{figure}[t]
@@ -477,8 +482,16 @@ I10 Physical hardening & Future: Secure Boot v2, flash encryption \\
 \end{tabular}
 \end{table}
 
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.6\textwidth]{vscode_wokwi.png}
+\caption{Development workstation: VS Code with the project repository (left), the van-01 ESP32 node in the
+Wokwi simulator (top) and its serial monitor during an FSM excursion (bottom).}
+\label{fig:workstation}
+\end{figure*}
+
 \subsection{CI/CD and QA}
-Every push triggers six GitHub Actions jobs: (1)~23 Unity tests of the firmware core with mocked HAL
+Every push triggers six GitHub Actions jobs: (1)~25 Unity tests of the firmware core with mocked HAL
 objects, including injected sensor failures, clock wrap-around and a golden-vector test proving C++/Python
 feature parity; (2)~ESP32 builds of all three firmware variants; (3)~Python unit tests; (4)~model
 retraining with an accuracy gate ($\ge$90\,\%) and validation on firmware-generated signals; (5)~a full
@@ -493,11 +506,11 @@ groups the automated checks.
 \begin{tabular}{@{}p{0.27\columnwidth}cp{0.55\columnwidth}@{}}
 \toprule
 Suite & \# & Examples \\ \midrule
-FSM (native) & 10 & excursion timing, freeze, door, recovery/relapse, hysteresis, \texttt{millis()} wrap \\
-Controller + mocks & 3 & failed DHT read $\Rightarrow$ fail-safe; ack; full door cycle \\
+FSM (native) & 11 & excursion timing, freeze, door, recovery/relapse, anomaly never escalates, hysteresis, \texttt{millis()} wrap \\
+Controller + mocks & 4 & 3 failed DHT reads $\Rightarrow$ fail-safe; single glitch / boot tolerated; ack; door cycle \\
 Buffer / features / ML & 6 & FIFO + drop-oldest; golden vector C++ = Python; Goertzel; synth signatures; debouncer \\
 Contract / OTA logic & 4 & JSON schema, NaN $\rightarrow$ null, overflow; semver anti-downgrade \\
-Python (sim, UI) & 22 & FSM mirror, ring buffer, stale replay ignored, LWT \\
+Python (sim, UI) & 23 & FSM mirror, ring buffer, stale replay ignored, LWT \\
 Stack E2E & 20 & health, ingest, GDPR, mTLS, ACL, API, audit, OTA mTLS, Grafana, UI \\
 \bottomrule
 \end{tabular}
@@ -585,17 +598,17 @@ During a 45-minute soak with eight simulated vans and random chaos injection (do
 failures, 15--40\,s WAN blackouts), the platform ingested more than 8\,500 messages per hour with a device-to-database
 latency p95 below 40\,ms, replayed every buffered message after each blackout, raised LWT incidents and
 escalated unacknowledged breaches to tiers~2 and~3 (Figs.~\ref{fig:grafana} and~\ref{fig:live}). The firmware uses 1.27\,MB of
-its 1.9\,MB OTA slot and 29.8\,\% of RAM.
+its 1.9\,MB OTA slot and 29.8\,\% of RAM. Fig.~\ref{fig:workstation} shows the development
+environment on the team's workstation.
+
 
 %=============================================================================
 \section{Privacy and Ethics}
 Telemetry is not personal data, but driver identifiers and GPS tracks are. Following data minimisation and
 privacy by design~\cite{gdpr}, the edge gateway stores only an HMAC pseudonym of the driver and coarsened
-positions, telemetry is retained for 30 days and audit records for 365 days, and erasure is achieved by
-\emph{crypto-shredding} (rotating the pseudonymisation key). Because the key permits re-identification, we
-treat the data as pseudonymous rather than anonymous. Ethically, we avoid building driver-surveillance views,
-prefer fail-safe alarms over alarm suppression, and keep humans responsible for decisions about discarding
-vaccine batches.
+positions; telemetry is kept 30 days, audit records 365 days, and erasure uses \emph{crypto-shredding}
+(rotating the key). The data is therefore pseudonymous, not anonymous. Ethically, we avoid driver-surveillance
+views and keep humans responsible for discarding vaccine batches.
 
 %=============================================================================
 \section{Limitations and Future Work}
@@ -603,21 +616,18 @@ The vibration model is trained on physics-based synthetic data and must be re-va
 recordings. The ESP32 runs MQTT~3.1.1 and does not check certificate validity dates, because the prebuilt
 Arduino-ESP32 libraries disable \texttt{MQTT\_PROTOCOL\_5} and \texttt{MBEDTLS\_HAVE\_TIME\_DATE}; a custom
 ESP-IDF build would remove both limitations. Production deployments should add Secure Boot~v2 and flash
-encryption, per-device keys generated on the device, and LTE-M/NB-IoT connectivity. Future work includes
-CBOR payloads for LPWAN links and federated retraining of the anomaly model across the fleet.
+encryption, on-device key generation and LTE-M/NB-IoT; CBOR payloads would suit LPWAN links.
 
 %=============================================================================
 \section{Conclusion}
 SP-01 demonstrates that a student team can build a cold-chain platform that is safe offline, secure by
 default and fully reproducible: on-device FSM and TinyML protect vaccines locally, mTLS and signed OTA
 protect the fleet, and a one-command containerised pipeline provides analytics, escalation and
-accountability. Our measurements quantify why QoS~1 with persistent sessions is the right choice for
-telemetry over intermittent cellular links.
+accountability. Our measurements show why QoS~1 with persistent sessions suits intermittent links.
 
 %=============================================================================
 \section*{Contribution Matrix}
-\begin{table}[h]
-\centering\footnotesize
+{\centering\footnotesize
 \renewcommand{\arraystretch}{1.25}
 \begin{tabular}{@{}p{0.2\columnwidth}p{0.47\columnwidth}>{\centering\arraybackslash}m{0.22\columnwidth}@{}}
 \toprule
@@ -628,7 +638,7 @@ Abdullah (BSSE23070) & M3: Docker stack, Node-RED, InfluxDB, Grafana, live UI & 
 Menahil (BSSE23071) & M4: PKI/mTLS, ACL, CI/CD, mocked-sensor QA, OTA, GDPR & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/menahil.png} \\
 \bottomrule
 \end{tabular}
-\end{table}
+\par}
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

@@ -62,9 +62,9 @@ check "command recorded in audit DB" '[[ "$(q audit "SELECT count(*) FROM audit 
 
 echo "== OTA server mTLS"
 check "OTA server rejects clients without certificate" \
-  '[[ "$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/firmware/x.bin)" == "400" ]]'
+  '[[ "$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:18443/firmware/x.bin)" == "400" ]]'
 check "OTA server rejects non-device identity (403)" \
-  '[[ "$(curl -s --cacert pki/out/ca.crt --cert pki/out/services/ops.crt --key pki/out/services/ops.key -o /dev/null -w "%{http_code}" https://localhost:8443/firmware/x.bin)" == "403" ]]'
+  '[[ "$(curl -s --cacert pki/out/ca.crt --cert pki/out/services/ops.crt --key pki/out/services/ops.key -o /dev/null -w "%{http_code}" https://localhost:18443/firmware/x.bin)" == "403" ]]'
 
 echo "== Grafana + live dashboard"
 GPW=$(cat secrets/grafana_admin_password.txt)

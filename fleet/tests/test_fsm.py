@@ -114,3 +114,12 @@ def test_transition_object_reports_edges():
     t = f.step(Inputs(13, 60, False), 0)
     assert t is not None and t.from_state == State.NORMAL and t.to_state == State.BREACH
     assert f.step(Inputs(13, 60, False), 10) is None   # no duplicate alert while state holds
+
+
+def test_anomaly_never_escalates_or_blocks_recovery():
+    f = ColdChainFSM()
+    f.step(Inputs(13, 60, False), 0)                       # BREACH (critical temperature)
+    f.step(Inputs(5, 60, False, anomaly=True), 1000)       # temp fine, compressor worn
+    assert f.state == State.RECOVERY
+    f.step(Inputs(5, 60, False, anomaly=True), 2000)
+    assert f.state == State.PRE_ALERT and f.reason == "COMPRESSOR_ANOMALY"

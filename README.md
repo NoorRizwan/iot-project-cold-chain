@@ -28,7 +28,7 @@ flowchart LR
   end
   subgraph Net["Network layer (zero trust)"]
     B["Mosquitto 2.1.4<br/>mTLS :8883 · ACL · CRL"]
-    O["OTA server (nginx)<br/>HTTPS + mTLS :8443"]
+    O["OTA server (nginx)<br/>HTTPS + mTLS :18443"]
   end
   subgraph Proc["Processing / storage"]
     N["Node-RED 5<br/>ingest · GDPR · escalation · API"]
@@ -81,7 +81,7 @@ OTA signing key) and every password and token. Nothing secret is stored in git.
 | Live fleet UI (WebSocket) | http://localhost:8080 | — |
 | Node-RED flows | http://localhost:1880 | `admin` / `secrets/nodered_admin_password.txt` |
 | MQTT broker | `mqtts://localhost:8883` | client certificate only |
-| OTA server | `https://localhost:8443` | device certificate only |
+| OTA server | `https://localhost:18443` | device certificate only |
 
 Within about 30 seconds, 8 simulated vans are streaming data. The simulator randomly injects door openings,
 compressor failures and WAN blackouts, so the FSM, the escalation chain and the offline buffering are all
@@ -161,7 +161,7 @@ The full 10-minute live-defence script is in [`docs/demo-script.md`](docs/demo-s
 
 | What | Command | Where it runs |
 |---|---|---|
-| Firmware unit tests: FSM, controller with **mocked sensors and fault injection**, ring buffer, TinyML feature parity with Python, JSON contract, OTA anti-downgrade (23 tests) | `cd firmware && pio test -e native` | CI + local (Linux/macOS) |
+| Firmware unit tests: FSM, controller with **mocked sensors and fault injection**, ring buffer, TinyML feature parity with Python, JSON contract, OTA anti-downgrade (25 tests) | `cd firmware && pio test -e native` | CI + local (Linux/macOS) |
 | Firmware builds (van-01, van-02, fault-injected) | `pio run -e van-01 -e van-02 -e van-01-faulty` | CI |
 | Fleet simulator + dashboard unit tests | `cd fleet && pytest` · `cd dashboard && pytest` | CI |
 | TinyML retrain + int8 accuracy gate (≥ 90 %) + validation on firmware-generated signals | `python ml/train.py` | CI |
@@ -196,7 +196,7 @@ report/       IEEE-format LaTeX report (upload this folder to Overleaf)
 
 | Symptom | Fix |
 |---|---|
-| `docker compose up` fails with a port in use | something else uses 1880/3000/8080/8443/8883: stop it or change the left side of the port mapping |
+| `docker compose up` fails with a port in use | something else uses 1880/3000/8080/18443/8883: stop it or change the left side of the port mapping |
 | Firmware build: `PKI material not found` | run `docker compose up -d --build` first (it creates `pki/out/`) |
 | A Grafana panel says "table not found" | wait for the first data (about 30 s after start) |
 | Windows: `bad interpreter` / `\r` errors | clone with Git ≥ 2.40 (`.gitattributes` forces LF), or run `git config core.autocrlf false` and re-clone |

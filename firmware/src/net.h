@@ -31,4 +31,8 @@ bool publish(const OutMsg& m, bool buffer_if_offline = true);
 void flush_buffer();                       // call periodically from the comms task
 uint16_t buffered();
 uint32_t dropped();
+// A plain ESP32 has room for ONE mbedTLS session (~40 KB). OTA pauses MQTT for the download:
+// telemetry/alerts keep going into the store-and-forward buffer and are flushed on resume.
+void suspend_mqtt();
+void resume_mqtt();
 }  // namespace net

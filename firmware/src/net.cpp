@@ -175,4 +175,23 @@ void flush_buffer() {
 uint16_t buffered() { return static_cast<uint16_t>(g_buffer.size()); }
 uint32_t dropped() { return g_buffer.dropped(); }
 
+void suspend_mqtt() {
+    if (!g_client) return;
+    if (g_connected) {   // tell the backend why we go quiet (retained, replaced by the birth msg)
+        static const char* m = "{\"online\":false,\"reason\":\"ota\",\"device\":\"" DEVICE_ID "\"}";
+        esp_mqtt_client_publish(g_client, kWillTopic, m, 0, 1, 1);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    g_connected = false;
+    esp_mqtt_client_stop(g_client);   // frees the TLS session
+    log_i("MQTT paused for OTA (heap free %u, largest block %u)", (unsigned)ESP.getFreeHeap(),
+          (unsigned)ESP.getMaxAllocHeap());
+}
+
+void resume_mqtt() {
+    if (!g_client) return;
+    esp_mqtt_client_start(g_client);
+    log_i("MQTT resumed");
+}
+
 }  // namespace net
