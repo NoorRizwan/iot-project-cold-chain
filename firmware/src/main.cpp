@@ -8,6 +8,7 @@
 // No task ever calls delay(): all periodic work uses vTaskDelayUntil, inter-task data goes
 // through FreeRTOS queues or a mutex-protected snapshot, and the Arduino loop() task is deleted.
 #include <Arduino.h>
+#include <esp_task_wdt.h>
 
 #include "app_config.h"
 #include "classifier.h"
@@ -147,6 +148,15 @@ void comms_task(void*) {
 
 void setup() {
     Serial.begin(115200);
+    // mTLS handshakes (ECDHE + ECDSA in software) and the OTA SHA-256 pass are CPU-bound for
+    // several seconds on the simulator (Wokwi runs slower than real time), which starves the
+    // idle task and trips the default 5 s idle watchdog. Keep the task watchdog (30 s, panic)
+    // but stop monitoring the idle tasks; safety-critical timing is enforced by the FSM itself.
+    esp_task_wdt_config_t wdt{};
+    wdt.timeout_ms = 30000;
+    wdt.idle_core_mask = 0;
+    wdt.trigger_panic = true;
+    esp_task_wdt_reconfigure(&wdt);
     ota::boot_check();
     log_i("SP-01 cold-chain node %s fw %s", DEVICE_ID, FW_VERSION);
 

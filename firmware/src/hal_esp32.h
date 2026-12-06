@@ -11,6 +11,9 @@ public:
     cc::ClimateReading read() override;
 private:
     DHTesp dht_;
+    cc::ClimateReading last_{NAN, NAN, false};
+    uint32_t last_ms_ = 0;
+    bool have_ = false;
 };
 
 class Esp32Door : public cc::IDoorSensor {

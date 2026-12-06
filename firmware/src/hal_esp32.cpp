@@ -6,9 +6,16 @@
 void Esp32Climate::begin(int pin) { dht_.setup(pin, DHTesp::DHT22); }
 
 cc::ClimateReading Esp32Climate::read() {
+    // The DHT22 needs >= 2 s between conversions; polling faster returns errors.
+    // Between conversions the last result is returned (the control loop runs at 1 Hz).
+    const uint32_t now = millis();
+    if (have_ && now - last_ms_ < 2100) return last_;
     const TempAndHumidity v = dht_.getTempAndHumidity();
     const bool ok = dht_.getStatus() == DHTesp::ERROR_NONE && !isnan(v.temperature);
-    return {v.temperature, v.humidity, ok};
+    last_ = {v.temperature, v.humidity, ok};
+    last_ms_ = now;
+    have_ = true;
+    return last_;
 }
 
 void Esp32Door::begin(int pin) { pin_ = pin; pinMode(pin_, INPUT_PULLUP); }

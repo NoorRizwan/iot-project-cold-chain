@@ -84,10 +84,11 @@ void start_mqtt() {
     cfg.session.last_will.qos = 1;
     cfg.session.last_will.retain = 1;
     cfg.network.reconnect_timeout_ms = 3000;
-    cfg.network.timeout_ms = 10000;
+    cfg.network.timeout_ms = 30000;      // generous: the simulator runs TLS slower than real time
     cfg.buffer.size = 1024;
     cfg.buffer.out_size = 1024;
     cfg.task.stack_size = 8192;
+    cfg.task.priority = 3;   // below lwIP/Wi-Fi; TLS handshake must not starve the network stack
     g_client = esp_mqtt_client_init(&cfg);
     esp_mqtt_client_register_event(g_client, MQTT_EVENT_ANY, on_mqtt, nullptr);
     esp_mqtt_client_start(g_client);

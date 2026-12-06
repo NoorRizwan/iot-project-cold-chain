@@ -130,14 +130,29 @@ void test_controller_sensor_failure_is_failsafe() {
     c.temp = 7.0f; ctl.tick(false);
     TEST_ASSERT_TRUE(a.compressor);                       // 7 C > 6 C -> cooling
     c.ok = false;                                          // DHT22 read fails (cable cut)
+    clk.advance(1000); ctl.tick(false);
+    clk.advance(1000); ctl.tick(false);
+    TEST_ASSERT_EQUAL(State::NORMAL, ctl.fsm().state());   // 2 failures: still treated as a glitch
     clk.advance(1000);
-    auto r = ctl.tick(false);
+    auto r = ctl.tick(false);                               // 3rd consecutive failure -> fault
     TEST_ASSERT_EQUAL(State::BREACH, ctl.fsm().state());
     TEST_ASSERT_EQUAL(Reason::SENSOR_FAULT, ctl.fsm().reason());
     TEST_ASSERT_TRUE(r.transition.changed);
     TEST_ASSERT_TRUE(a.compressor);                        // actuator held, not switched blindly
     TEST_ASSERT_TRUE(a.r);
     TEST_ASSERT_TRUE(a.buzzer);
+}
+
+void test_controller_single_glitch_and_boot_tolerated() {
+    MockClimate c; MockDoor d; MockActuators a; MockClock clk;
+    Controller ctl(c, d, a, clk);
+    c.ok = false;                                          // sensor not ready at power-up
+    TEST_ASSERT_FALSE(ctl.tick(false).transition.changed);
+    TEST_ASSERT_EQUAL(State::NORMAL, ctl.fsm().state());
+    c.ok = true; c.temp = 5.0f; clk.advance(1000); ctl.tick(false);
+    c.ok = false; clk.advance(1000); ctl.tick(false);       // one glitch
+    c.ok = true; clk.advance(1000); ctl.tick(false);
+    TEST_ASSERT_EQUAL(State::NORMAL, ctl.fsm().state());
 }
 
 void test_controller_ack_silences_buzzer_keeps_red() {
@@ -294,6 +309,7 @@ int main() {
     RUN_TEST(test_fsm_millis_rollover_safe);
     RUN_TEST(test_fsm_no_duplicate_transition);
     RUN_TEST(test_controller_sensor_failure_is_failsafe);
+    RUN_TEST(test_controller_single_glitch_and_boot_tolerated);
     RUN_TEST(test_controller_ack_silences_buzzer_keeps_red);
     RUN_TEST(test_controller_full_cycle_door_breach_recovery);
     RUN_TEST(test_ring_fifo_and_drop_oldest);
