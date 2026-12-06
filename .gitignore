@@ -6,6 +6,11 @@ pki/out/
 # Build output
 firmware/.pio/
 firmware/.vscode/
+# Built images embed the device private key: never commit them
+firmware/wokwi/*/firmware.factory.bin
+firmware/wokwi/*/firmware.elf
+*.bin
+!ota/www/.gitkeep
 .pio/
 ota/www/*
 !ota/www/.gitkeep
