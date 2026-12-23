@@ -1,0 +1,89 @@
+# Grafana unified alerting (file-provisioned): fleet-level rules complement the on-device FSM.
+# Contact point: webhook into Node-RED, which writes the audit log and notifies operators.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: node-red-webhook
+    receivers:
+      - uid: nodered-webhook
+        type: webhook
+        settings:
+          url: http://nodered:1880/api/grafana-webhook
+          httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: $__file{/run/secrets-local/ops_api_key.txt}
+        disableResolveMessage: false
+
+policies:
+  - orgId: 1
+    receiver: node-red-webhook
+    group_by: ["alertname", "device"]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 30m
+
+groups:
+  - orgId: 1
+    name: cold-chain-fleet
+    folder: SP-01 Cold Chain
+    interval: 30s
+    rules:
+      - uid: temp-excursion
+        title: Temperature excursion (> 8 °C)
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.device }} above 8 °C for over 1 minute (max {{ $values.B.Value }} °C)"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 120, to: 0 }
+            datasourceUid: influx-coldchain
+            model:
+              refId: A
+              rawQuery: true
+              editorMode: code
+              format: table
+              rawSql: "SELECT device, max(temp_c) AS max_temp FROM telemetry WHERE time > now() - interval '2 minutes' GROUP BY device"
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [8] } }]
+      - uid: device-silent
+        title: Device silent (no telemetry 2 min)
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.device }} has not reported for {{ $values.B.Value }} s"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: influx-coldchain
+            model:
+              refId: A
+              rawQuery: true
+              editorMode: code
+              format: table
+              rawSql: "SELECT device, CAST(extract(epoch FROM now() - max(time)) AS DOUBLE) AS silent_s FROM telemetry WHERE time > now() - interval '1 hour' GROUP BY device"
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [120] } }]
