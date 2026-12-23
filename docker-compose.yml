@@ -62,7 +62,7 @@ services:
     logging: *logging
 
   influxdb3:
-    image: influxdb:3-core
+    image: influxdb:3.12.2-core
     command:
       - influxdb3
       - serve
@@ -88,7 +88,7 @@ services:
 
   influx-init:
     # Creates databases with GDPR-driven retention (storage limitation, Art. 5(1)(e))
-    image: influxdb:3-core
+    image: influxdb:3.12.2-core
     depends_on:
       influxdb3: { condition: service_healthy }
     volumes:

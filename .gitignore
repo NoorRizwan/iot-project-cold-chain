@@ -35,3 +35,6 @@ report/*.out
 report/*.bbl
 report/*.blg
 report/*.synctex.gz
+
+# Local test and benchmark logs
+check-logs/

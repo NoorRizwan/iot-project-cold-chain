@@ -51,7 +51,7 @@ flowchart LR
 | Component | Version | Note |
 |---|---|---|
 | Eclipse Mosquitto | **2.1.4** | 2.1.0–2.1.2 carry CVE-2026-110486 (critical, pre-auth RCE over WebSockets) |
-| InfluxDB | **3 Core 3.12.x** (`influxdb:3-core`) | SQL / Flight SQL. Flux is not part of InfluxDB 3 |
+| InfluxDB | **3 Core 3.12.2** (`influxdb:3.12.2-core`) | SQL / Flight SQL. Flux is not part of InfluxDB 3 |
 | Node-RED | **5.0.9** | Node.js 24 |
 | Grafana | **13.3.2** | newest self-managed image on Docker Hub |
 | ESP32 toolchain | **pioarduino 55.03.39** = Arduino-ESP32 **3.3.9** on ESP-IDF **5.5.4** | official PlatformIO platform is frozen on core 2.x |
@@ -88,7 +88,7 @@ Within about 30 seconds, 8 simulated vans are streaming data. The simulator rand
 compressor failures and WAN blackouts, so the FSM, the escalation chain and the offline buffering are all
 visible without any manual steps.
 
-Verify everything with the end-to-end test (21 checks):
+Verify everything with the end-to-end test (23 checks):
 
 ```bash
 bash tools/smoke_test.sh
