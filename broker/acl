@@ -1,0 +1,38 @@
+# Mosquitto ACL — least privilege per X.509 identity (username = certificate CN).
+# Topic namespace: coldchain/v1/<device-id>/<channel>
+#
+# Devices (van-XX): may only publish their OWN telemetry/alerts/status/ota-status
+# and only subscribe to their OWN command topics. A compromised van cannot spoof another.
+pattern write coldchain/v1/%u/telemetry
+pattern write coldchain/v1/%u/alert
+pattern write coldchain/v1/%u/status
+pattern write coldchain/v1/%u/ota/status
+pattern read  coldchain/v1/%u/cmd/#
+
+# Node-RED: ingestion + escalation engine + command API
+user nodered
+topic read  coldchain/v1/+/telemetry
+topic read  coldchain/v1/+/alert
+topic read  coldchain/v1/+/status
+topic read  coldchain/v1/+/ota/status
+topic write coldchain/v1/+/cmd/#
+topic write coldchain/ops/#
+topic read  $SYS/broker/#
+
+# Live dashboard: read-only
+user dashboard
+topic read coldchain/v1/+/telemetry
+topic read coldchain/v1/+/alert
+topic read coldchain/v1/+/status
+topic read coldchain/v1/+/ota/status
+topic read coldchain/ops/#
+
+# Ops CLI (OTA release, revocation tests): commands only
+user ops
+topic write coldchain/v1/+/cmd/#
+topic read  coldchain/v1/+/ota/status
+topic read  coldchain/v1/+/status
+
+# Benchmark harness (latency/QoS experiments) — isolated namespace
+user bench
+topic readwrite bench/#
