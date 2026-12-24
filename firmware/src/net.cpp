@@ -10,6 +10,19 @@
 #include "device_secrets.h"   // generated at build time from ../pki/out (never committed)
 #include "ring_buffer.h"
 
+// esp-mqtt creates its task without a core affinity. During the TLS handshake that task holds locks which
+// the Wi-Fi task (priority 23) also needs, so FreeRTOS raises it to priority 23. If it runs on core 1 at that
+// moment, the safety loop stops until the handshake is over (8-10 s in the simulator). The prebuilt library
+// has no option for the core, so the linker redirects the call (--wrap in platformio.ini) and the task is
+// pinned to core 0, next to Wi-Fi.
+extern "C" BaseType_t __real_xTaskCreatePinnedToCore(TaskFunction_t fn, const char* name, const uint32_t stack,
+                                                     void* arg, UBaseType_t prio, TaskHandle_t* handle, const BaseType_t core);
+extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t fn, const char* name, const uint32_t stack,
+                                                     void* arg, UBaseType_t prio, TaskHandle_t* handle, const BaseType_t core) {
+    const bool mqtt = name && !strcmp(name, "mqtt_task");
+    return __real_xTaskCreatePinnedToCore(fn, name, stack, arg, prio, handle, mqtt ? 0 : core);
+}
+
 namespace net {
 namespace {
 

@@ -12,6 +12,8 @@
    display (prio 1), comms (prio 2, core 0 next to Wi-Fi). Periodic work uses `vTaskDelayUntil` (no drift,
    no `delay()`). Data moves through queues (`g_out`, `g_cmds`) and a mutex-protected snapshot. `loop()`
    deletes itself.
+   The MQTT library's own task is pinned to core 0 (`--wrap` in `platformio.ini`, code in `net.cpp`). Without that it
+   sometimes ran on core 1 at priority 23 (priority inheritance) and stopped the safety loop during the handshake.
 3. **FSM** (`fsm.cpp`): NORMAL → PRE_ALERT (out of 2–8 °C, door ajar, compressor anomaly) → BREACH
    (excursion > 20 s, ≥ 12 °C, ≤ 0 °C, door > 30 s, sensor fault) → RECOVERY (must stay clear for 15 s)
    → NORMAL. A temperature/door violation during RECOVERY goes straight back to BREACH (hysteresis, no flapping); a compressor anomaly alone is maintenance → PRE_ALERT, never BREACH.
@@ -43,6 +45,9 @@
 * *What if Wi-Fi dies?* The FSM and alarm are 100 % local. Telemetry is buffered (48 msgs, drop-oldest).
 * *Where is the HAL used in tests?* `test_controller_sensor_failure_is_failsafe` injects a failed read with `MockClimate`.
 * *Hard or soft real-time?* Local alarm = hard (≤ 1 s, on the device); dashboard = soft.
+* *Which firmware bugs did you find in the simulator?* (1) The TLS handshake could block the safety loop for 8-10 s,
+  fixed by pinning the MQTT task to core 0; the control task now warns if a cycle is late. (2) On some boots the display
+  task printed a null text pointer in its first frame and never returned, fixed with printable defaults in `DisplayModel`.
 
 ## Run your part
 ```bash

@@ -60,8 +60,12 @@ void control_task(void*) {
     TickType_t wake = xTaskGetTickCount();
     uint32_t last_tel = 0;
     char buf[app::kPayloadMax];
+    uint32_t last_run = millis();
     for (;;) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(app::kSensorPeriodMs));
+        const uint32_t gap = millis() - last_run;      // the safety loop must never wait for the network
+        last_run += gap;
+        if (gap > 2 * app::kSensorPeriodMs) log_w("control loop late: %lu ms since the last cycle", (unsigned long)gap);
         if (g_ack_pressed) { g_ack_pressed = false; g_ctrl.ack(); log_i("alarm acknowledged locally"); }
         net::set_link_enabled(digitalRead(pins::kLink) == LOW);
 
