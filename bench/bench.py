@@ -7,6 +7,8 @@ Runs inside the `bench` container (NET_ADMIN capability) against the live mTLS b
       through a TCP proxy that adds 20 ms latency and abruptly kills the connection every
       ~5 s / 2 s / 1 s. TCP hides packet loss, but connection drops are where MQTT QoS and
       persistent sessions (clean_start=False + session expiry) actually matter.
+      Outages are random, so every case is repeated BENCH_REPEATS times (default 5) and reported as
+      mean and standard deviation. In each repeat all QoS levels use the same random seed.
   E2  mTLS handshake cost (ECDSA P-256, TLS 1.3) - connect + CONNACK time distribution
   E3  telemetry payload size (JSON) vs. an equivalent compact binary encoding (struct)
 Outputs CSV + PNG plots + summary.json into /results (bench/results on the host).
@@ -31,6 +33,7 @@ OUT = Path(os.getenv("OUT_DIR", "/results"))
 N_MSGS = int(os.getenv("BENCH_MSGS", "300"))
 RATE_HZ = float(os.getenv("BENCH_RATE", "50"))
 LOSSES = [int(x) for x in os.getenv("BENCH_LOSSES", "0,5,10,20").split(",")]
+REPEATS = max(1, int(os.getenv("BENCH_REPEATS", "5")))
 DELAY_MS = int(os.getenv("BENCH_DELAY_MS", "20"))   # emulated cellular RTT/2
 
 
@@ -108,9 +111,10 @@ PROXY_PORT = 18883
 class FlakyLink:
     """Asyncio TCP proxy 127.0.0.1:18883 -> broker:8883 (TLS passes through untouched)."""
 
-    def __init__(self, mean_up_s: float | None, delay_ms: int = 20):
+    def __init__(self, mean_up_s: float | None, delay_ms: int = 20, seed: int = 0):
         self.mean_up_s, self.delay = mean_up_s, delay_ms / 1000
         self.drops = 0
+        self.rng = random.Random(seed)
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
@@ -135,25 +139,32 @@ class FlakyLink:
         br, bw = await asyncio.open_connection(HOST, 8883)
         tasks = [asyncio.create_task(self._pump(cr, bw)), asyncio.create_task(self._pump(br, cw))]
         if self.mean_up_s:
-            await asyncio.wait(tasks, timeout=random.expovariate(1 / self.mean_up_s))
+            await asyncio.wait(tasks, timeout=self.rng.expovariate(1 / self.mean_up_s))
         else:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         self.drops += 1 if self.mean_up_s else 0
         for t in tasks:
             t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         for w in (cw, bw):
             if w.transport:
                 w.transport.abort()          # RST, no MQTT DISCONNECT -> like losing coverage
 
     def close(self):
-        self.loop.call_soon_threadsafe(self.server.close)
+        async def shutdown():
+            self.server.close()
+            pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        asyncio.run_coroutine_threadsafe(shutdown(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
 
 
-def run_interruptions(qos: int, mean_up_s: float | None) -> dict:
+def run_interruptions(qos: int, mean_up_s: float | None, seed: int = 0) -> dict:
     from paho.mqtt.properties import Properties
     from paho.mqtt.packettypes import PacketTypes
-    link = FlakyLink(mean_up_s)
+    link = FlakyLink(mean_up_s, seed=seed)
     tag = "none" if mean_up_s is None else f"{mean_up_s:g}s"
     topic = f"bench/flaky/q{qos}/{tag}/{time.time_ns()}"
     lat: dict[int, float] = {}
@@ -175,6 +186,7 @@ def run_interruptions(qos: int, mean_up_s: float | None) -> dict:
     for i in range(N_MSGS):
         pub.publish(topic, struct.pack("!Id", i, time.time()) + b"x" * 360, qos=qos)  # queued if offline
         time.sleep(max(0.0, t0 + (i + 1) * period - time.time()))
+    drops_publishing = link.drops                   # resets while messages were being sent
     deadline = time.time() + float(os.getenv("BENCH_DRAIN_S", "60"))
     while len(lat) < N_MSGS and time.time() < deadline:
         time.sleep(0.2)
@@ -184,9 +196,22 @@ def run_interruptions(qos: int, mean_up_s: float | None) -> dict:
     link.close()
     time.sleep(0.3)
     v = list(lat.values())
-    return {"qos": qos, "mean_link_up_s": mean_up_s if mean_up_s else 0, "drops": link.drops, "sent": N_MSGS,
+    return {"qos": qos, "mean_link_up_s": mean_up_s if mean_up_s else 0, "drops": link.drops,
+            "drops_publishing": drops_publishing, "sent": N_MSGS,
             "received": len(v), "delivery_ratio": len(v) / N_MSGS, "p50_ms": pct(v, 50), "p95_ms": pct(v, 95),
             "p99_ms": pct(v, 99), "max_ms": max(v) if v else float("nan")}
+
+
+def aggregate(runs: list[dict]) -> dict:
+    """Mean and sample standard deviation over the repeats of one (QoS, link) case."""
+    out = {"qos": runs[0]["qos"], "mean_link_up_s": runs[0]["mean_link_up_s"], "runs": len(runs)}
+    for k in ("drops", "drops_publishing", "delivery_ratio", "p50_ms", "p95_ms", "p99_ms", "max_ms"):
+        v = [r[k] for r in runs if r[k] == r[k]]      # skip NaN (nothing delivered)
+        out[k] = statistics.fmean(v) if v else float("nan")
+        out[k + "_sd"] = statistics.stdev(v) if len(v) > 1 else 0.0
+    out["delivery_ratio_min"] = min(r["delivery_ratio"] for r in runs)
+    out["delivery_ratio_max"] = max(r["delivery_ratio"] for r in runs)
+    return out
 
 
 def run_handshakes(n: int = 40) -> dict:
@@ -203,7 +228,7 @@ def run_handshakes(n: int = 40) -> dict:
         c.loop_stop()
         c.disconnect()
     return {"n": n, "p50_ms": pct(times, 50), "p95_ms": pct(times, 95), "mean_ms": statistics.fmean(times),
-            "min_ms": min(times), "max_ms": max(times), "netem_delay_ms": DELAY_MS}
+            "min_ms": min(times), "max_ms": max(times), "emulated_delay_ms": 0}   # netem is removed before this test
 
 
 def payload_sizes() -> dict:
@@ -228,7 +253,9 @@ def plot_interruptions(rows: list[dict]) -> None:
     for j, q in enumerate((0, 1, 2)):
         r = {x["mean_link_up_s"]: x for x in rows if x["qos"] == q}
         xs = [i + (j - 1) * w for i in range(len(keys))]
-        ax[0].bar(xs, [100 * r[k]["delivery_ratio"] for k in keys], w, label=f"QoS {q}")
+        ax[0].bar(xs, [100 * r[k]["delivery_ratio"] for k in keys], w, label=f"QoS {q}", capsize=2,
+                  yerr=[[100 * (r[k]["delivery_ratio"] - r[k]["delivery_ratio_min"]) for k in keys],
+                        [100 * (r[k]["delivery_ratio_max"] - r[k]["delivery_ratio"]) for k in keys]])
         ax[1].bar(xs, [r[k]["p95_ms"] for k in keys], w, label=f"QoS {q}")
     for a, yl in zip(ax, ("delivered (%)", "p95 latency (ms)")):
         a.set_xticks(range(len(keys)), labels)
@@ -239,7 +266,8 @@ def plot_interruptions(rows: list[dict]) -> None:
     ax[1].legend(fontsize=8, ncol=3, loc="upper left")
     ax[1].set_ylim(20, 40000)
     ax[1].set_yscale("log")
-    fig.suptitle("Intermittent link (abrupt TCP resets, 20 ms latency, persistent MQTT 5 session)", fontsize=9)
+    fig.suptitle(f"Intermittent link (abrupt TCP resets, 20 ms latency, persistent MQTT 5 session); "
+                 f"mean of {rows[0]['runs']} runs, bars = min-max", fontsize=9)
     fig.tight_layout()
     fig.savefig(OUT / "qos_interruptions.png", dpi=200)
 
@@ -283,7 +311,7 @@ def write_csv(name: str, rows: list[dict]) -> None:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    summary: dict = {"config": {"msgs": N_MSGS, "rate_hz": RATE_HZ, "delay_ms": DELAY_MS}}
+    summary: dict = {"config": {"msgs": N_MSGS, "rate_hz": RATE_HZ, "delay_ms": DELAY_MS, "repeats": REPEATS}}
     has_netem = netem_available()
     rows = []
     if has_netem:
@@ -298,15 +326,25 @@ def main() -> None:
         write_csv("qos_loss.csv", rows)
         summary["qos_loss"] = rows
 
-    irows = []
+    runs, irows = [], []
     for up in (None, 5.0, 2.0, 1.0):
-        for qos in (0, 1, 2):
-            r = run_interruptions(qos, up)
-            print(f"E4 link={'stable' if up is None else f'~{up:g}s up':9s} QoS{qos} drops={r['drops']:2d} "
-                  f"delivered={r['delivery_ratio']*100:5.1f}%  p50={r['p50_ms']:7.1f}  p95={r['p95_ms']:8.1f} ms", flush=True)
-            irows.append(r)
+        case: dict[int, list[dict]] = {0: [], 1: [], 2: []}
+        for rep in range(REPEATS):
+            for qos in (0, 1, 2):
+                r = {"run": rep + 1, **run_interruptions(qos, up, seed=1000 * rep + int(10 * (up or 0)))}
+                case[qos].append(r)
+                runs.append(r)
+        for qos, rs in case.items():
+            a = aggregate(rs)
+            irows.append(a)
+            print(f"E4 link={'stable' if up is None else f'~{up:g}s up':9s} QoS{qos} runs={a['runs']} "
+                  f"delivered={a['delivery_ratio']*100:5.1f}% (min {a['delivery_ratio_min']*100:.1f}, "
+                  f"max {a['delivery_ratio_max']*100:.1f}, sd {a['delivery_ratio_sd']*100:.1f})  "
+                  f"p50={a['p50_ms']:7.1f}  p95={a['p95_ms']:8.1f} ms", flush=True)
+    write_csv("qos_interruptions_runs.csv", runs)
     write_csv("qos_interruptions.csv", irows)
     summary["qos_interruptions"] = irows
+    plot_interruptions(irows)          # save now, so a later failure cannot lose these results
 
     hs = run_handshakes()
     print(f"E2 mTLS handshake (connect->CONNACK): p50={hs['p50_ms']:.1f} ms  p95={hs['p95_ms']:.1f} ms", flush=True)
@@ -314,7 +352,6 @@ def main() -> None:
     summary["payload"] = payload_sizes()
     print(f"E3 payload: {summary['payload']}", flush=True)
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
-    plot_interruptions(irows)
     if rows:
         plot(rows, hs)
     print("results written to", OUT)

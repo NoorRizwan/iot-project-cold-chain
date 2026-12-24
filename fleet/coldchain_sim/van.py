@@ -4,7 +4,7 @@ Implements the same device contract as the ESP32 firmware:
   publish  coldchain/v1/<id>/telemetry   QoS 1   every interval
   publish  coldchain/v1/<id>/alert       QoS 2   on every FSM transition (exactly-once)
   publish  coldchain/v1/<id>/status      QoS 1   retained; LWT = {"online": false}
-  subscribe coldchain/v1/<id>/cmd/#      QoS 1   (ack, setpoint, reboot)
+  subscribe coldchain/v1/<id>/cmd/#      QoS 1   (ack, repair)
 While disconnected, telemetry and alerts go to a bounded ring buffer and are replayed
 in order (with original timestamps, flagged "buffered": true) after reconnect.
 """
