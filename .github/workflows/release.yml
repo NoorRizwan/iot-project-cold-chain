@@ -1,0 +1,60 @@
+# Release pipeline: tag vX.Y.Z -> build firmware with that version -> sign with the OTA key
+# (stored as the repository secret OTA_SIGNING_KEY) -> publish image + signed manifest.
+name: Release firmware
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -r tools/requirements.txt
+      - name: Version from tag
+        run: echo "FW_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Build-time PKI (device identities are provisioned per device in production)
+        run: bash pki/gen_pki.sh
+      - name: Install the real OTA signing key if configured
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          OTA_SIGNING_PUB: ${{ secrets.OTA_SIGNING_PUB }}
+        run: |
+          if [ -n "$OTA_SIGNING_KEY" ] && [ -n "$OTA_SIGNING_PUB" ]; then
+            printf '%s\n' "$OTA_SIGNING_KEY" > pki/out/ota-signing/ota_sign.key
+            printf '%s\n' "$OTA_SIGNING_PUB" > pki/out/ota-signing/ota_sign.pub
+            echo "using repository OTA signing key"
+          else
+            echo "::warning::OTA_SIGNING_KEY secret not set - signing with an ephemeral CI key"
+          fi
+      - name: Build
+        working-directory: firmware
+        run: pio run -e van-01 -e van-02
+      - name: Sign and write manifests
+        run: |
+          mkdir -p dist
+          for d in van-01 van-02; do
+            cp firmware/.pio/build/$d/firmware.bin dist/$d-$FW_VERSION.bin
+            python - "$d" <<'PY'
+          import base64, hashlib, json, os, sys
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          d, v = sys.argv[1], os.environ["FW_VERSION"]
+          img = open(f"dist/{d}-{v}.bin", "rb").read()
+          key = serialization.load_pem_private_key(open("pki/out/ota-signing/ota_sign.key", "rb").read(), None)
+          sig = key.sign(img, ec.ECDSA(hashes.SHA256()))
+          json.dump({"version": v, "sha256": hashlib.sha256(img).hexdigest(), "sig": base64.b64encode(sig).decode(),
+                     "size": len(img)}, open(f"dist/{d}-{v}.json", "w"), indent=2)
+          PY
+          done
+          ls -la dist
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
