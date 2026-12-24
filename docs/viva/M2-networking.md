@@ -18,9 +18,9 @@ A version prefix (`v1`) allows schema evolution. Putting the device ID in the to
 ## QoS choice (backed by our measurements: `bench/results`)
 | | Stable link | Link drops every ~1 s |
 |---|---|---|
-| QoS 0 | 100 %, p50 31 ms | **62–82 % delivered** (drops at 5 s/2 s/1 s link up-time: 64 / 82 / 62 %) |
-| QoS 1 | 100 %, p50 50 ms | **100 % in every scenario** (p95 rises to 1–4 s while queued; dups de-duplicated by `seq`) |
-| QoS 2 | 100 %, p50 153 ms | 75–86 %: the paho client resends more in-flight QoS 2 messages than the broker's MQTT 5 *Receive Maximum* (20) on reconnect; Mosquitto drops the excess and logs "exceeded its receive-maximum quota" |
+| QoS 0 | 100 %, p50 31 ms | **37.5 % delivered** (mean of 5 runs; 75.9 % and 58.1 % at 5 s and 2 s link up-time) |
+| QoS 1 | 100 %, p50 51 ms | **100 % in every run** (p95 rises to 1.0–1.6 s while queued) |
+| QoS 2 | 100 %, p50 155 ms | 77.8 % (91.9 % and 84.9 % at 5 s and 2 s): the paho client resends more in-flight QoS 2 messages than the broker's MQTT 5 *Receive Maximum* (20) on reconnect; Mosquitto drops the excess and logs "exceeded its receive-maximum quota" |
 
 So telemetry uses QoS 1 (cheap and reliable), and QoS 2 is used only for low-rate, critical alerts where
 exactly-once matters and bursts never come near the receive maximum. TCP hides packet loss (it retransmits).
@@ -38,11 +38,10 @@ the control loop stays responsive). Replayed messages carry `"buffered":true` an
 timestamp, so InfluxDB stores them at the correct time, and the live UI ignores stale replays.
 
 ## Likely viva questions
-* *QoS 0 delivered more at ~2 s link up-time (82 %) than at ~5 s (64 %). Why isn't it monotonic?* Each
-  setting was run once with random (exponential) up-times, so the number of in-flight messages lost per cut
-  varies run to run; QoS 0 loss depends on how many messages happen to be in flight when the link drops, not
-  only on how often it drops. The robust conclusion is the comparison: QoS 0 always loses some, QoS 1 never
-  did. With more time we would repeat each setting and report mean ± standard deviation.
+* *Why repeat every setting five times?* Link drops are random. A single run once suggested that a worse link
+  delivered more QoS 0 messages (82 % against 64 %). Five runs removed this artefact.
+* *Can you predict the QoS 0 loss?* Yes: loss = resets x reconnect time / sending time. With a 1 s reconnect delay
+  the model is within about 2 percentage points of the measured means.
 * *Are the two Wokwi vans one simulation?* No, each ESP32 runs in its own Wokwi instance with its own
   identity; they only meet at the broker, exactly like real vans.
 * *Why not CoAP?* Pub/sub fan-out to several consumers (Node-RED, dashboard), retained state, LWT and
