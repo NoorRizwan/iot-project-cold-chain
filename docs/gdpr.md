@@ -17,8 +17,8 @@ Pakistan's Personal Data Protection Bill follows GDPR principles. We design to G
 | Lawfulness / purpose limitation (Art. 5(1)(a,b), 6(1)(c)) | Data is used only for cold-chain safety; no tracking dashboards for individual drivers |
 | **Data minimisation** (Art. 5(1)(c)) | Node-RED keeps only allow-listed fields; GPS coarsened; driver ID pseudonymised at the edge gateway before storage |
 | Storage limitation (Art. 5(1)(e)) | InfluxDB retention: 30 d telemetry, 365 d audit (`influx-init` service) |
-| Integrity & confidentiality (Art. 5(1)(f), 32) | mTLS everywhere, least-privilege ACL, signed firmware |
-| Accountability (Art. 5(2)) | Immutable audit DB; Node-RED admin audit log; signed contribution matrix |
+| Integrity & confidentiality (Art. 5(1)(f), 32) | mTLS for every device and MQTT client, least-privilege ACL, signed firmware |
+| Accountability (Art. 5(2)) | Separate audit DB with 365-day retention; Node-RED admin audit log; signed contribution matrix |
 | **Privacy by design & default** (Art. 25) | Pseudonymisation happens *before* persistence; dashboards show no driver identities by default |
 | Right to erasure (Art. 17) | **Crypto-shredding:** rotating `secrets/gdpr_pseudonym_key.txt` makes all past pseudonyms unlinkable; raw IDs are never stored |
 

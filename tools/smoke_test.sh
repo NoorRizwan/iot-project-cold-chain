@@ -6,10 +6,12 @@
 # Grafana datasource and the live dashboard API.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# `docker compose run/exec` would otherwise read stdin and swallow commands pasted after this script
+exec </dev/null
 # Git Bash on Windows rewrites /container/paths into C:/... paths: disable that
 export MSYS_NO_PATHCONV=1
-# python3 may be a Microsoft Store stub on Windows: pick a working interpreter
-if python3 -c 1 >/dev/null 2>&1; then PY=python3; else PY=python; fi
+# Python and client-certificate checks run inside containers, so the host needs only Docker, Bash and curl
+# (on Windows, `python` can be a Microsoft Store stub and curl may not read PEM client certificates).
 
 PASS=0; FAIL=0
 ok()   { echo "  PASS  $1"; PASS=$((PASS+1)); }
@@ -63,18 +65,29 @@ check "API accepts authorised ack (202)" \
 sleep 3
 check "command recorded in audit DB" '[[ "$(q audit "SELECT count(*) FROM audit WHERE actor = '"'"'ci'"'"'" | tr -d "\r")" -ge 1 ]]'
 
-echo "== OTA server mTLS"
+echo "== OTA server mTLS + revocation list"
+# HTTP status the OTA server returns to the identity <dir/name> (one-off container with OpenSSL)
+ota_status() {
+  docker compose run --rm --no-deps -T --entrypoint bash setup -c '
+    printf "GET /firmware/x.bin HTTP/1.1\r\nHost: ota\r\nConnection: close\r\n\r\n" |
+      timeout 20 openssl s_client -quiet -connect ota:8443 -servername ota -verify_return_error \
+        -CAfile /work/pki/out/ca.crt -cert "/work/pki/out/$0.crt" -key "/work/pki/out/$0.key" 2>/dev/null |
+      head -n 1 | cut -d" " -f2' "$1" 2>/dev/null | tr -d '\r\n'
+}
 check "OTA server rejects clients without certificate" \
   '[[ "$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:18443/firmware/x.bin)" == "400" ]]'
-check "OTA server rejects non-device identity (403)" \
-  '[[ "$(curl -s --cacert pki/out/ca.crt --cert pki/out/services/ops.crt --key pki/out/services/ops.key -o /dev/null -w "%{http_code}" https://localhost:18443/firmware/x.bin)" == "403" ]]'
+check "OTA server rejects non-device identity (403)" '[[ "$(ota_status services/ops)" == "403" ]]'
+check "OTA server accepts a device identity (404 for a missing image)" '[[ "$(ota_status devices/van-03)" == "404" ]]'
+check "revocation list stays valid for at least 7 more days" \
+  'docker compose run --rm --no-deps -T --entrypoint bash setup -c "openssl verify -crl_check -attime \$((\$(date +%s)+604800)) -CAfile /work/pki/out/ca.crt -CRLfile /work/pki/out/crl.pem /work/pki/out/servers/broker.crt" >/dev/null 2>&1'
 
 echo "== Grafana + live dashboard"
 GPW=$(cat secrets/grafana_admin_password.txt)
 check "Grafana SQL datasource returns data" \
   'curl -s -u admin:$GPW -H "content-type: application/json" localhost:3000/api/ds/query -d "{\"queries\":[{\"refId\":\"A\",\"datasource\":{\"uid\":\"influx-coldchain\"},\"rawQuery\":true,\"rawSql\":\"SELECT count(*) AS n FROM telemetry\",\"format\":\"table\"}],\"from\":\"now-15m\",\"to\":\"now\"}" | grep -q "\"values\":\[\[[1-9]"'
-check "live dashboard sees the fleet" \
-  '[[ "$(curl -s localhost:8080/api/fleet | $PY -c "import sys,json;print(len(json.load(sys.stdin)[\"vans\"]))")" -ge 6 ]]'
+VANS=$(docker compose exec -T dashboard python -c \
+  'import json,urllib.request as u; print(len(json.load(u.urlopen("http://localhost:8080/api/fleet"))["vans"]))' 2>/dev/null | tr -d '\r')
+check "live dashboard sees the fleet (vans=${VANS:-0})" '[[ "${VANS:-0}" -ge 6 ]]'
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

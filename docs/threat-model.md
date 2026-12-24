@@ -17,7 +17,7 @@ and platform availability.
 | **S**poofing | Fake van injects "all fine" readings; rogue broker | mTLS on every MQTT connection (`require_certificate`), certificate CN = MQTT username (`use_identity_as_username`), the device pins our private CA | `smoke_test.sh`: no-cert client rejected |
 | **T**ampering | Modify telemetry in transit; malicious firmware | TLS 1.2+/1.3 integrity; OTA images signed with ECDSA-P256, SHA-256 checked before the boot slot switches | `ota_release.py --tamper` → device rejects |
 | **R**epudiation | Operator denies silencing an alarm | Every command goes through the authenticated API and is written to the `audit` DB (365 d); Grafana webhooks audited; Node-RED admin audit log | audit table in Grafana |
-| **I**nformation disclosure | Sniff driver identities / routes | TLS everywhere; HMAC pseudonymisation of driver IDs; GPS coarsened to ~1 km; InfluxDB bound to localhost | `smoke_test.sh` checks no raw `DRV-` IDs stored |
+| **I**nformation disclosure | Sniff driver identities / routes | TLS on every device and MQTT link; HMAC pseudonymisation of driver IDs; GPS coarsened to ~1 km; InfluxDB bound to localhost | `smoke_test.sh` checks no raw `DRV-` IDs stored |
 | **D**enial of service | Flood broker; huge payloads | `message_size_limit 16 kB`, `max_inflight`, `max_queued`, `max_keepalive`; local FSM keeps the van safe with no network | FSM tests run without network |
 | **E**levation of privilege | Compromised van publishes commands to other vans | Per-identity ACL: devices can only write their own subtree and read their own `cmd/#`; the dashboard is read-only | `smoke_test.sh`: spoofing and dashboard writes denied |
 
@@ -53,7 +53,13 @@ are signed in GitHub Actions from the `OTA_SIGNING_KEY` repository secret.
   simulator and the services use MQTT 5. The LWT, QoS and session semantics we rely on exist in both.
 * **No flash encryption or secure boot in simulation:** keys are embedded in the firmware image. Production
   enables Secure Boot v2 + flash encryption so the image cannot be read out.
+* **InfluxDB traffic is plain HTTP inside the private Docker network:** Node-RED and Grafana reach it with a
+  bearer token, and its host port is bound to 127.0.0.1. Production: enable TLS on InfluxDB as well.
 * **Node-RED HTTP API without TLS on localhost:** put it behind a TLS reverse proxy in deployment.
+
+## Revocation-list lifetime
+A CRL expires, and an expired CRL makes OpenSSL reject every client. The `setup` container re-signs it on each
+`docker compose up` (validity 365 days), and `tools/smoke_test.sh` fails if it has less than 7 days left.
 
 ## Revocation demo
 `bash tools/revoke.sh van-07` adds van-07 to the CRL and restarts the broker. The simulated van-07 then fails

@@ -6,7 +6,7 @@
 #   - Empty CRL (populated by revoke.sh)
 #   - OTA firmware-signing key pair (separate from TLS, never leaves the CI/ops host)
 #
-# Idempotent: existing material is kept unless --force is given.
+# Idempotent: existing keys and certificates are kept unless --force is given; only the CRL is renewed.
 # Usage: pki/gen_pki.sh [--force]
 set -euo pipefail
 
@@ -24,6 +24,12 @@ fi
 
 if [[ -f "$PKI_OUT/ca.crt" ]]; then
   echo "[pki] existing PKI found in $PKI_OUT (use --force to regenerate)"
+  # A CRL has an expiry date: once it passes, the broker and the OTA server reject EVERY client.
+  # Re-sign it on each start; revoked certificates stay listed (they are recorded in ca/index.txt).
+  # Written with cp, not mv, so files already bind-mounted into containers keep the same inode.
+  openssl ca -config "$CNF" -gencrl -out "$PKI_OUT/crl.pem.new" 2>/dev/null
+  cp "$PKI_OUT/crl.pem.new" "$PKI_OUT/crl.pem" && rm -f "$PKI_OUT/crl.pem.new"
+  echo "[pki] CRL renewed: $(openssl crl -in "$PKI_OUT/crl.pem" -noout -nextupdate)"
   exit 0
 fi
 
