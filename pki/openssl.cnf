@@ -1,0 +1,56 @@
+# OpenSSL CA configuration for the SP-01 Cold-Chain PKI.
+# Used by pki/gen_pki.sh and pki/revoke.sh. All keys are ECDSA P-256 + SHA-256.
+
+[ ca ]
+default_ca = coldchain_ca
+
+[ coldchain_ca ]
+dir               = ${ENV::PKI_OUT}
+database          = $dir/ca/index.txt
+serial            = $dir/ca/serial
+crlnumber         = $dir/ca/crlnumber
+new_certs_dir     = $dir/ca/newcerts
+certificate       = $dir/ca.crt
+private_key       = $dir/ca.key
+default_md        = sha256
+default_days      = 825
+default_crl_days  = 30
+policy            = policy_any
+unique_subject    = no
+copy_extensions   = none
+preserve          = no
+
+[ policy_any ]
+commonName             = supplied
+organizationName       = optional
+organizationalUnitName = optional
+
+[ req ]
+distinguished_name = req_dn
+prompt             = no
+
+[ req_dn ]
+CN = placeholder
+
+[ v3_ca ]
+basicConstraints       = critical, CA:true, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+
+# TLS servers: Mosquitto broker and OTA server
+[ server_ext ]
+basicConstraints       = critical, CA:false
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer
+subjectAltName         = ${ENV::SAN}
+
+# TLS clients: ESP32 devices, simulated vans, Node-RED, dashboard, ops CLI
+[ client_ext ]
+basicConstraints       = critical, CA:false
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = clientAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer
