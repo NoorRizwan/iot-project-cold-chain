@@ -1,0 +1,371 @@
+{
+  "version": 1,
+  "author": "SE461T SP-01 group",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-dht22",
+      "id": "dht",
+      "top": -105,
+      "left": -150,
+      "attrs": {
+        "temperature": "5",
+        "humidity": "60"
+      }
+    },
+    {
+      "type": "board-ssd1306",
+      "id": "oled",
+      "top": -100,
+      "left": 170,
+      "attrs": {
+        "i2cAddress": "0x3c"
+      }
+    },
+    {
+      "type": "wokwi-slide-switch",
+      "id": "door",
+      "top": 110,
+      "left": -200,
+      "attrs": {
+        "value": "",
+        "bounce": "0"
+      }
+    },
+    {
+      "type": "wokwi-slide-switch",
+      "id": "wan",
+      "top": 175,
+      "left": -200,
+      "attrs": {
+        "value": "",
+        "bounce": "0"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "ack",
+      "top": 230,
+      "left": -210,
+      "attrs": {
+        "color": "blue",
+        "label": "ACK ALARM",
+        "bounce": "0"
+      }
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "wear",
+      "top": 20,
+      "left": -230,
+      "attrs": {
+        "value": "0"
+      }
+    },
+    {
+      "type": "wokwi-relay-module",
+      "id": "relay",
+      "top": 230,
+      "left": 170,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "buzzer",
+      "top": 130,
+      "left": 280,
+      "attrs": {
+        "volume": "0.1"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_g",
+      "top": 20,
+      "left": 200,
+      "attrs": {
+        "color": "green",
+        "label": "OK"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_y",
+      "top": 20,
+      "left": 235,
+      "attrs": {
+        "color": "yellow",
+        "label": "WARN"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_r",
+      "top": 20,
+      "left": 270,
+      "attrs": {
+        "color": "red",
+        "label": "BREACH"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_g",
+      "top": 80,
+      "left": 190,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_y",
+      "top": 80,
+      "left": 225,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_r",
+      "top": 80,
+      "left": 260,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "t1",
+      "top": 85,
+      "left": -260,
+      "attrs": {
+        "text": "door (L=closed)"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "t2",
+      "top": 150,
+      "left": -260,
+      "attrs": {
+        "text": "WAN link (L=up)"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "t3",
+      "top": -5,
+      "left": -260,
+      "attrs": {
+        "text": "compressor wear"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "esp:TX",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "esp:RX",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "dht:VCC",
+      "esp:3V3",
+      "red",
+      []
+    ],
+    [
+      "dht:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "dht:SDA",
+      "esp:15",
+      "green",
+      []
+    ],
+    [
+      "oled:VCC",
+      "esp:3V3",
+      "red",
+      []
+    ],
+    [
+      "oled:GND",
+      "esp:GND.2",
+      "black",
+      []
+    ],
+    [
+      "oled:SDA",
+      "esp:21",
+      "blue",
+      []
+    ],
+    [
+      "oled:SCL",
+      "esp:22",
+      "purple",
+      []
+    ],
+    [
+      "door:2",
+      "esp:4",
+      "green",
+      []
+    ],
+    [
+      "door:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "wan:2",
+      "esp:27",
+      "green",
+      []
+    ],
+    [
+      "wan:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "ack:1.l",
+      "esp:13",
+      "green",
+      []
+    ],
+    [
+      "ack:2.l",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "wear:VCC",
+      "esp:3V3",
+      "red",
+      []
+    ],
+    [
+      "wear:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "wear:SIG",
+      "esp:34",
+      "orange",
+      []
+    ],
+    [
+      "relay:VCC",
+      "esp:5V",
+      "red",
+      []
+    ],
+    [
+      "relay:GND",
+      "esp:GND.3",
+      "black",
+      []
+    ],
+    [
+      "relay:IN",
+      "esp:26",
+      "green",
+      []
+    ],
+    [
+      "buzzer:1",
+      "esp:GND.3",
+      "black",
+      []
+    ],
+    [
+      "buzzer:2",
+      "esp:25",
+      "green",
+      []
+    ],
+    [
+      "esp:18",
+      "r_g:1",
+      "green",
+      []
+    ],
+    [
+      "r_g:2",
+      "led_g:A",
+      "green",
+      []
+    ],
+    [
+      "led_g:C",
+      "esp:GND.2",
+      "black",
+      []
+    ],
+    [
+      "esp:19",
+      "r_y:1",
+      "green",
+      []
+    ],
+    [
+      "r_y:2",
+      "led_y:A",
+      "green",
+      []
+    ],
+    [
+      "led_y:C",
+      "esp:GND.2",
+      "black",
+      []
+    ],
+    [
+      "esp:32",
+      "r_r:1",
+      "green",
+      []
+    ],
+    [
+      "r_r:2",
+      "led_r:A",
+      "green",
+      []
+    ],
+    [
+      "led_r:C",
+      "esp:GND.2",
+      "black",
+      []
+    ]
+  ],
+  "dependencies": {}
+}

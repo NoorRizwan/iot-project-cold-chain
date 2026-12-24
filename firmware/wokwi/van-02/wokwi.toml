@@ -1,0 +1,11 @@
+# Wokwi for VS Code — van-02
+# 1) build:  pio run -e van-02        (from the firmware/ folder)
+# 2) F1 -> "Wokwi: Select Config File" -> firmware/wokwi/van-02/wokwi.toml -> "Wokwi: Start Simulator"
+# The factory image (bootloader + partition table + app) is required for A/B OTA.
+# `pio run` copies it here automatically (scripts/copy_to_wokwi.py); it is git-ignored.
+# The VS Code extension's bundled private IoT gateway lets the simulated ESP32 reach
+# services on this PC as host.wokwi.internal (MQTT 8883, OTA 18443).
+[wokwi]
+version = 1
+firmware = "firmware.factory.bin"
+elf = "firmware.elf"
