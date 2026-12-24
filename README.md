@@ -136,7 +136,7 @@ Inside the simulator:
 > gateway = "ws://localhost:9011"
 > ```
 
-## 3 · Demonstrations for the viva
+## 3 · Demonstrations
 
 ```bash
 pip install -r tools/requirements.txt
@@ -160,7 +160,7 @@ python tools/ota_release.py van-01 1.2.0 --faulty
 bash tools/revoke.sh van-07
 ```
 
-The full 10-minute live-defence script is in [`docs/demo-script.md`](docs/demo-script.md).
+The script for the 3-minute demonstration video is in [`docs/demo-script.md`](docs/demo-script.md).
 
 ## 4 · Tests and quality assurance
 
@@ -193,7 +193,7 @@ dashboard/    FastAPI + WebSocket live fleet UI
 ota/          nginx HTTPS+mTLS firmware server
 bench/        protocol benchmark harness and results
 tools/        ota_release.py, smoke_test.sh
-docs/         requirements, threat model, GDPR, demo script, viva notes per member
+docs/         requirements, threat model, GDPR, video script, viva notes per member
 report/       IEEE-format LaTeX report (upload this folder to Overleaf)
 ```
 

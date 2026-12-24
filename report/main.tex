@@ -1,0 +1,1506 @@
+% SE461T Internet of Things -- SP-01 semester project report (IEEE conference format)
+% Overleaf: New Project -> Upload Project -> this zip. Compiler: pdfLaTeX. Main file: main.tex
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,automata,patterns}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\definecolor{qz}{RGB}{0,92,175}
+\definecolor{qo}{RGB}{213,94,0}
+\definecolor{qt}{RGB}{0,130,95}
+\lstset{basicstyle=\ttfamily\scriptsize,columns=fullflexible,keepspaces=true,breaklines=true,frame=tb,
+  framerule=0.4pt,rulecolor=\color{gray},keywordstyle=\bfseries,commentstyle=\itshape\color{gray!70!black},language=C++,
+  aboveskip=5pt,belowskip=5pt,captionpos=t,abovecaptionskip=2pt,belowcaptionskip=4pt,showstringspaces=false}
+\pgfplotsset{rep/.style={width=\columnwidth,height=50mm,tick label style={font=\scriptsize},label style={font=\footnotesize},
+  legend style={font=\scriptsize,draw=none,fill=white,fill opacity=0.85,text opacity=1},grid=major,grid style={gray!20},axis line style={gray!70}}}
+\newcommand{\degc}{\,\textdegree C}
+\emergencystretch=1.5em
+\raggedbottom
+\begin{document}
+
+\title{Zero-Trust Cold-Chain Monitoring\\ for Vaccine Logistics: An End-to-End Simulated\\ IoT Platform with On-Device TinyML, mTLS\\ and Signed A/B OTA Updates}
+
+\author{
+\IEEEauthorblockN{Noor Rizwan (BSSE23042), Tehreem Mazhar (BSSE23086), Abdullah Shafqat (BSSE23070), Menahil (BSSE23071)}
+\IEEEauthorblockA{Department of Computer \& Software Engineering, Information Technology University, Lahore, Pakistan\\
+SE461T Internet of Things, Fall 2026 --- Semester Project SP-01 (Instructor: Dr.\ Bilal Ashfaq Ahmed)}
+}
+
+\maketitle
+
+\begin{abstract}
+Vaccines lose potency when they leave the 2--8\degc{} band, yet refrigerated transport in Pakistan faces
+40\degc+ ambient temperatures and patchy cellular coverage. We present a reproducible, simulation-first IoT
+platform for cold-chain vans that covers every layer of the SE461T syllabus. ESP32 nodes (Wokwi) run FreeRTOS
+tasks over a hardware abstraction layer, a deterministic four-state safety finite-state machine (FSM) and a
+3.6\,kB int8 TensorFlow Lite Micro model that classifies compressor vibration (97.75\,\% accuracy on
+firmware-generated signals). Telemetry flows over MQTT with mutual TLS (X.509, ECDSA P-256) into a one-command
+Docker stack (Mosquitto, Node-RED, InfluxDB~3, Grafana and a WebSocket user interface) with pseudonymisation,
+tiered escalation and an audit trail. Firmware is updated through signed A/B over-the-air updates with
+automatic rollback, and every push is checked by unit tests with mocked sensors and a 23-check end-to-end test.
+We evaluate the platform with repeated experiments. Across 40 abrupt connection resets, QoS~1 with a persistent
+session delivered all 4\,500 messages, while QoS~0 delivered between 75.9\,\% and 37.5\,\% on average, a loss
+that a simple reconnection model predicts. In closed-loop simulation the TinyML warning raises the median
+lead time before a cold-chain breach from 20\,s to 47\,s. The evaluation also exposed two weaknesses that we then
+corrected: a debouncer that allowed about ten false maintenance warnings per van per day, and a certificate
+revocation list whose expiry would have disconnected the whole fleet.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Internet of Things, cold chain, MQTT, mutual TLS, TinyML, FreeRTOS, OTA updates, GDPR, digital twin
+\end{IEEEkeywords}
+
+%=============================================================================
+\section{Introduction}
+The World Health Organization requires most vaccines to be stored between +2 and +8\degc. Heat damage is
+cumulative, and freezing irreversibly damages adsorbed vaccines~\cite{who-temp}. The second risk is easy to
+underestimate: a systematic review found that between 14\,\% and 35\,\% of refrigerators or transport shipments
+had exposed vaccine to freezing temperatures~\cite{matthias2007}, and a follow-up review ten years later found
+that the problem persists~\cite{hanson2017}. A monitoring system must therefore protect the product at
+\emph{both} ends of the band.
+
+A van crossing Lahore in summer is exposed to ambient temperatures far above the band. Compressors wear out,
+doors are left open during deliveries, and connectivity drops along the route. A passive data logger only
+shows afterwards that a batch was lost. Logistics operators instead need
+(i)~\emph{local} protection that works without a network, (ii)~trustworthy records for regulators,
+(iii)~early warning of equipment failure, and (iv)~secure maintenance of a whole fleet.
+
+This report describes \textbf{SP-01}, a complete edge-to-cloud system that addresses these needs. Our
+contributions are:
+\begin{itemize}
+\item a hardware-independent firmware core (FSM, hardware abstraction, controller, store-and-forward buffer)
+that runs on an ESP32 and, unchanged, in 25 host-side unit tests with mocked sensors;
+\item an int8 TinyML compressor-health classifier whose C++ feature extractor is checked against its Python
+training counterpart by a golden-vector test;
+\item a zero-trust messaging design with per-device X.509 identities, the certificate name as MQTT username,
+topic-level access control, revocation, and no plaintext MQTT listener;
+\item a containerised pipeline with privacy controls, escalation and auditing, deployable with one command;
+\item signed A/B firmware updates with rollback, and a CI/CD pipeline that tests every layer;
+\item a repeated-measures study of MQTT quality of service on unreliable links, with a simple model that
+explains the losses, and closed-loop studies of fault detection and breach timing.
+\end{itemize}
+
+Everything is simulated (Wokwi, Docker and a Python fleet simulator) and can be reproduced from the repository
+(Appendix~\ref{app:repro}). The rest of the report is organised as follows. Section~\ref{sec:bg} reviews
+related work. Section~\ref{sec:req} defines requirements and hazards. Sections~\ref{sec:arch}
+and~\ref{sec:decisions} present the architecture and its trade-offs. Sections~\ref{sec:fw} to~\ref{sec:sec}
+describe the firmware, the network, the pipeline and the security lifecycle. Section~\ref{sec:eval} evaluates
+the system, Section~\ref{sec:disc} discusses the results, and the remaining sections cover ethics, limitations
+and conclusions.
+
+%=============================================================================
+\section{Background and Related Work}\label{sec:bg}
+\subsection{Vaccine cold chain}
+Cold-chain guidance concentrates on two failure modes. Heat exposure consumes a vaccine's shelf life gradually,
+so the duration of an excursion matters as much as its peak. Freezing is different: a single event can destroy
+aluminium-adsorbed vaccines such as DTP and hepatitis~B~\cite{who-temp}. This asymmetry shapes our alarm logic.
+A temperature above 8\degc{} starts a timer, whereas a temperature at or below 0\degc{} is a breach at once.
+
+\subsection{IoT architectures}
+Reference architectures range from three layers (perception, network, application) to five layers that add
+processing and business layers~\cite{hanes2017,alfuqaha2015}. Edge computing moves part of the processing next
+to the data source to reduce latency and dependence on the network~\cite{shi2016}. We follow this principle
+strictly: every decision that protects the vaccine is taken on the device, and the cloud side adds visibility,
+escalation and history.
+
+\subsection{Messaging protocols}
+MQTT~\cite{mqtt5} is a publish/subscribe protocol over TCP with three quality-of-service levels, retained
+messages and a Last Will and Testament (LWT). Mosquitto~\cite{light2017} is a widely deployed open-source broker.
+CoAP~\cite{rfc7252} offers a request/response model over UDP for constrained nodes, and Naik~\cite{naik2017}
+compares both with AMQP and HTTP and concludes that the choice depends on the requirements of the system. Below the
+application layer, 6LoWPAN~\cite{rfc4944} and RPL~\cite{rfc6550} bring IPv6 to low-power meshes, and LoRaWAN
+trades data rate for range under duty-cycle limits~\cite{adelantado2017}. Lee \emph{et al.}~\cite{lee2013}
+showed that MQTT loss and delay depend on the QoS level. We extend that question to links that \emph{break},
+which is the typical failure of a moving vehicle.
+
+\subsection{TinyML and vibration diagnostics}
+TensorFlow Lite Micro runs neural networks on microcontrollers from a static memory arena~\cite{david2021},
+typically with integer-only quantisation~\cite{jacob2018}. Vibration diagnostics for rotating machinery rely on
+defect frequencies and on the impulsiveness of the signal~\cite{randall2011}. We combine both: a small set of
+physically meaningful features feeds a very small network, which keeps the model interpretable and cheap.
+
+\subsection{Security and updates}
+Botnets such as Mirai exploited default credentials and open services~\cite{kolias2017}, and the OWASP IoT
+Top~10~\cite{owasp} lists these failures. Zero-trust architecture assumes that network location gives no
+trust~\cite{nist800207}; each connection is authenticated and authorised individually. We realise it with mutual
+TLS~1.3~\cite{rfc8446} and X.509 certificates~\cite{rfc5280}. For firmware, RFC~9019~\cite{rfc9019} describes an
+architecture in which a signed manifest protects the image end to end, independently of the transport. Our update
+process follows that idea. Privacy follows the GDPR principles of data minimisation and privacy by
+design~\cite{gdpr}.
+
+\subsection{Gap addressed}
+Each topic above is well studied on its own. Fewer student or prototype systems connect all of them and then
+test the \emph{connections}: whether the alarm still works when the network fails, whether an update can recover
+from a bad image, or whether a security control can itself cause an outage. These cross-layer questions guide
+our design and evaluation.
+
+%=============================================================================
+\section{Requirements and Hazard Analysis}\label{sec:req}
+\subsection{Stakeholders and functional requirements}
+Four stakeholders use the system. The \emph{driver} needs an unambiguous local alarm. The \emph{dispatcher}
+needs a live view of the fleet. The \emph{quality manager} and the \emph{responsible pharmacist} need escalation
+and evidence. The \emph{operations team} needs safe remote maintenance. Table~\ref{tab:fr} lists the resulting
+functional requirements and the component that implements each one.
+
+\begin{table*}[t]
+\caption{Functional requirements and where they are implemented}\label{tab:fr}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.52\textwidth}p{0.34\textwidth}@{}}
+\toprule
+ID & Requirement & Implementation \\ \midrule
+FR-1 & Sample compartment temperature/humidity every 1\,s, door state, compressor vibration every 2\,s & FreeRTOS \emph{control} and \emph{vibration} tasks \\
+FR-2 & Local, network-independent protection: thermostat hysteresis, LEDs/buzzer, 4-state safety FSM & \texttt{coldchain\_core/fsm.cpp} \\
+FR-3 & Sensor fault (NaN, implausible, failed read) $\Rightarrow$ BREACH, compressor held in last state & \texttt{fsm.cpp}, \texttt{controller.h} \\
+FR-4 & On-device detection of compressor imbalance and bearing wear (maintenance PRE\_ALERT) & \texttt{coldchain\_model} (TFLite Micro) \\
+FR-5 & Telemetry QoS~1, FSM transitions QoS~2, retained presence + LWT, remote commands & \texttt{net.cpp}, fleet simulator \\
+FR-6 & Store-and-forward of $\ge$48 messages during blackouts, in-order replay with original timestamps & \texttt{ring\_buffer.h}, \texttt{net.cpp} \\
+FR-7 & Persist telemetry, transitions, presence, notifications, OTA events and an audit log & Node-RED $\rightarrow$ InfluxDB~3 \\
+FR-8 & Tiered escalation of unacknowledged incidents (dispatcher $\rightarrow$ QA manager $\rightarrow$ pharmacist) & Node-RED escalation engine \\
+FR-9 & Authenticated, allow-listed operator commands with audit trail & Node-RED operator API \\
+FR-10 & Live fleet view ($<$1\,s) plus historical dashboards and fleet-level alert rules & FastAPI WebSocket UI, Grafana \\
+FR-11 & Signed A/B OTA updates with anti-downgrade and automatic rollback & \texttt{ota.cpp}, \texttt{ota\_release.py} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Service levels}
+Table~\ref{tab:req} summarises the service-level targets and the measured results. The local alarm is a
+\emph{hard} real-time requirement enforced on the device, while dashboards are \emph{soft} real-time. Time
+constants use a scaled-down \emph{demo profile} so that behaviour can be shown in minutes;
+Table~\ref{tab:profile} gives the corresponding production values.
+
+\begin{table}[t]
+\caption{Non-functional requirements and measured results}\label{tab:req}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.37\columnwidth}p{0.23\columnwidth}p{0.3\columnwidth}@{}}
+\toprule
+Requirement & Target & Result \\ \midrule
+Local reaction to a critical temperature & $\le$1\,s (hard) & 1\,s control period \\
+Latency device$\rightarrow$DB & p95 $\le$500\,ms & p95 3--40\,ms \\
+Delivery across link drops & 100\,\% (telemetry) & 100\,\% (QoS~1) \\
+Breach notification & $\le$10\,s & $<$1\,s \\
+TinyML accuracy (int8) & $\ge$90\,\% & 97.9\,\% / 97.75\,\%$^\dagger$ \\
+Firmware flash / RAM & $<$1.9\,MB / $<$50\,\% & 1.27\,MB / 29.8\,\% \\
+mTLS connection set-up (gateway side) & $\le$250\,ms & p50 45.8\,ms, p95 47.4\,ms \\
+\bottomrule
+\multicolumn{3}{@{}p{0.95\columnwidth}@{}}{\scriptsize $^\dagger$On the Python test set / on windows generated by the
+firmware's C++ code.}
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Demo profile and recommended production values}\label{tab:profile}
+\centering\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Constant & Demo & Production \\ \midrule
+Excursion before BREACH & 20\,s & 30\,min cumulative \\
+Door warning / breach & 10\,s / 30\,s & 2\,min / 10\,min \\
+Stable time in RECOVERY & 15\,s & 10\,min \\
+Escalation to tier 2 / tier 3 & 60\,s / 180\,s & 15\,min / 60\,min \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hazard analysis}
+We analysed what can harm the vaccine, or hide harm, before designing the state machine. Table~\ref{tab:hazard}
+lists the main hazards, how each is detected, and the safe reaction. Two principles follow. First, when the system
+\emph{cannot know} the temperature, it must assume the worst, so a sensor fault is a breach. Second, losing the
+network must never reduce local protection, so no reaction in the table depends on connectivity except the
+remote notification itself.
+
+\begin{table*}[t]
+\caption{Hazard analysis and safe reactions}\label{tab:hazard}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.17\textwidth}p{0.2\textwidth}p{0.24\textwidth}p{0.3\textwidth}@{}}
+\toprule
+Hazard & Typical cause & Detection & Safe reaction \\ \midrule
+Slow warming & Compressor wear or failure & Temperature above 8\degc{} longer than the excursion budget; earlier through vibration & PRE\_ALERT, then BREACH; compressor commanded on \\
+Rapid overheating & Door open in the sun, total cooling loss & Temperature $\ge$12\degc & Immediate BREACH \\
+Freezing & Relay stuck on, wrong set point & Temperature $\le$0\degc & Immediate BREACH; compressor switched off \\
+Open door & Delivery, broken latch & Door switch for 10\,s / 30\,s & PRE\_ALERT, then BREACH, even if the temperature is still in band \\
+Blind sensor & Broken wire, failed DHT22 & Three failed or implausible readings in a row & BREACH; compressor holds its last state \\
+Lost connectivity & Tunnel, no coverage & Keepalive time-out at the broker & Local buffer on the van; LWT incident at the control room \\
+Ignored alarm & Operator absent & No acknowledgement within 60\,s / 180\,s & Escalation to quality manager, then pharmacist \\
+Bad firmware & Faulty release, interrupted download & Self-test does not pass within 90\,s & Automatic rollback to the previous slot \\
+Forged data or commands & Stolen credentials, rogue device & Mutual TLS, topic ACL, signature check & Connection, message or image rejected \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+%=============================================================================
+\section{System Architecture}\label{sec:arch}
+\subsection{Overview}
+Fig.~\ref{fig:arch} shows the layered architecture. Two ESP32 vans are modelled in Wokwi, and eight more come from a
+Python simulator that implements the same device contract with its own certificates. All devices connect
+to a Mosquitto broker that accepts \emph{only} mutually authenticated TLS. Node-RED ingests, validates,
+pseudonymises and stores data in InfluxDB~3 Core, runs the escalation engine and exposes an authenticated
+operator API. Grafana provides historical dashboards and fleet-level alert rules, and a FastAPI service
+streams live state to browsers over WebSockets. An nginx server distributes signed firmware over HTTPS with
+mutual TLS. The business layer of the five-layer model is represented by the escalation policy and the audit
+trail rather than by a separate service.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=9mm, fill=white},
+  lay/.style={draw=gray!60, dashed, rounded corners=4pt, inner sep=2.5mm},
+  lbl/.style={font=\scriptsize\bfseries, text=gray!70!black},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box, fill=green!8] (w1) {ESP32 van-01 (Wokwi)\\FreeRTOS $\cdot$ HAL $\cdot$ FSM\\TinyML (TFLM int8)};
+\node[box, fill=green!8, below=of w1] (w2) {ESP32 van-02 (Wokwi)};
+\node[box, fill=green!8, below=of w2] (sim) {Fleet simulator\\van-03 \dots van-10};
+\node[box, fill=orange!10, right=16mm of w2] (mq) {Mosquitto 2.1.4\\mTLS :8883 $\cdot$ ACL $\cdot$ CRL\\QoS 1/2 $\cdot$ LWT};
+\node[box, fill=orange!10, below=7mm of mq] (ota) {OTA server (nginx)\\HTTPS + mTLS :18443};
+\node[box, fill=blue!7, right=14mm of mq] (nr) {Node-RED 5\\validate $\cdot$ GDPR $\cdot$ batch\\escalation $\cdot$ API};
+\node[box, fill=blue!7, right=10mm of nr] (db) {InfluxDB 3 Core\\coldchain (30 d)\\audit (365 d)};
+\node[box, fill=purple!8, right=10mm of db, yshift=7mm] (gf) {Grafana 13\\dashboards $\cdot$ alerts};
+\node[box, fill=purple!8, right=10mm of db, yshift=-9mm] (ui) {Live UI (FastAPI)\\WebSocket};
+\node[box, fill=gray!10, below=7mm of nr] (ci) {GitHub Actions CI/CD\\tests $\cdot$ build $\cdot$ sign};
+\draw[arr] (w1) -- (mq); \draw[arr] (w2) -- (mq); \draw[arr] (sim) -- (mq);
+\draw[arr] (mq) -- node[above, font=\tiny]{mTLS MQTT 5} (nr);
+\draw[arr] (nr) -- node[above, font=\tiny]{line protocol} (db);
+\draw[arr] (db) -- node[above, font=\tiny, sloped]{SQL} (gf);
+\draw[arr] ([yshift=-3mm]mq.east) -- ++(4mm,0) |- ([yshift=-4mm]ci.south -| ui.south) node[pos=0.75, below, font=\tiny]{read-only identity (WebSocket feed)} -- (ui.south);
+\draw[arr, dashed] (gf.north) to[bend right=25] node[above, font=\tiny]{webhook} (nr.north);
+\draw[arr, dashed] (ota.west) -- ++(-6mm,0) |- node[pos=0.12, left, font=\tiny, align=right]{signed\\image} (w1.east);
+\draw[arr, dashed] (ci) -- (ota);
+\begin{scope}[on background layer]
+\node[lay, fit=(w1)(sim)] (l1) {}; \node[lbl, above=0mm of l1] {Perception / edge};
+\node[lay, fit=(mq)(ota)] (l2) {}; \node[lbl, above=0mm of l2] {Network (zero trust)};
+\node[lay, fit=(nr)(db)(ci)] (l3) {}; \node[lbl, above=0mm of l3, xshift=13mm] {Processing / storage};
+\node[lay, fit=(gf)(ui)] (l4) {}; \node[lbl, above=0mm of l4] {Application};
+\end{scope}
+\end{tikzpicture}
+\caption{Architecture of SP-01. Solid arrows: data plane; dashed: management plane (OTA, alerts, CI/CD).}
+\label{fig:arch}
+\end{figure*}
+
+Three flows cross the architecture. The \emph{data plane} carries telemetry and alerts upwards. The
+\emph{control plane} carries acknowledgements, reboots and update commands downwards. The \emph{management plane}
+covers firmware distribution, alert rules and CI/CD. They share the broker but not the same rights: a van can
+write only to its own data topics and read only its own commands.
+
+\subsection{Life of a reading}
+Table~\ref{tab:life} follows one temperature reading through the system. It shows where validation, privacy and storage
+happen, and that the safety decision in step~2 is complete before the message leaves the van.
+
+\begin{table}[t]
+\caption{Path of one reading from sensor to screen}\label{tab:life}
+\centering\footnotesize
+\begin{tabular}{@{}rlp{0.62\columnwidth}@{}}
+\toprule
+Step & Component & Action \\ \midrule
+1 & DHT22, HAL & Temperature and humidity are read every 1\,s \\
+2 & Safety FSM & State, compressor, LEDs and buzzer are updated \\
+3 & Control task & Every 2\,s a JSON message is built and queued \\
+4 & Comms task & Message is published, or buffered if offline \\
+5 & Mosquitto & Certificate and topic rights are checked \\
+6 & Node-RED & Schema check, pseudonym, GPS rounding, latency \\
+7 & InfluxDB & Row is stored with its original timestamp \\
+8 & Grafana & Dashboard and alert rules query the row \\
+9 & Live interface & Receives the message directly from the broker and pushes it to browsers \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Failure domains}
+The layers are arranged so that each can fail without disabling the ones below it. If Grafana or InfluxDB stops,
+alerts still reach the live interface. If Node-RED restarts, its persistent MQTT session keeps
+QoS~1 and QoS~2 messages queued at the broker. If the broker or the WAN is unreachable, vans buffer locally and
+continue to control temperature. If a van loses all connectivity, its FSM, buzzer and LEDs still protect the
+load. This ordering, from most to least safety-critical, decided where each function was placed.
+
+\subsection{Simulation methodology}\label{sec:sim}
+The Wokwi nodes run the \emph{same} firmware binary that would be flashed to an ESP32-DevKitC: a factory
+image with bootloader, partition table and two 1.9\,MB application slots. Wokwi's private IoT gateway maps the
+host as \texttt{host.wokwi.internal}, so the simulated Wi-Fi stack performs real TLS handshakes against the
+Docker broker. The fleet simulator models each compartment with a first-order thermal model
+\begin{equation}
+\frac{dT}{dt} = \frac{T_{amb}-T}{\tau} - c\,u\,(1-f) + k_{door}\,d
+\label{eq:thermal}
+\end{equation}
+with $T_{amb}=35$\degc, time constant $\tau=300$\,s, cooling rate $c=0.16$\,K/s, door gain $k_{door}=0.12$\,K/s,
+compressor command $u$ from the FSM, injected compressor failure $f$ and door state $d$. At $T=5$\degc{} the heat
+leak is $30/300=0.10$\,K/s, so the compressor has a net cooling margin of about 0.06\,K/s. A failure
+therefore becomes critical within a minute, which is deliberately much faster than a real insulated
+compartment. A chaos generator randomly opens doors (5--40\,s), fails compressors (60--120\,s) and cuts the WAN
+(15--40\,s), so every fault path is exercised continuously and not only during scripted demonstrations.
+
+\section{Design Decisions and Trade-offs}\label{sec:decisions}
+Table~\ref{tab:design} records the main engineering choices. The guiding rules were to keep safety local, to
+authenticate every device and MQTT client, and to choose current \emph{stable} releases. For example, we use
+Mosquitto~2.1.4 because versions 2.1.0 to 2.1.2 contain a critical pre-authentication vulnerability in their
+WebSocket listener~\cite{cve}. Our broker has no WebSocket listener, but upgrading removes the risk altogether. All
+images use fixed version tags so that a later release cannot silently change the behaviour of the stack.
+
+\begin{table*}[t]
+\caption{Key design decisions}\label{tab:design}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.15\textwidth}p{0.2\textwidth}p{0.2\textwidth}p{0.37\textwidth}@{}}
+\toprule
+Concern & Chosen & Alternative & Rationale \\ \midrule
+Messaging & MQTT (pub/sub) & CoAP (REST/UDP) & Fan-out to several consumers, retained state, LWT presence and broker-side ACLs; vans have continuous power, so CoAP's sleepy-node advantages do not apply. \\
+Telemetry QoS & QoS~1 + seq.\ de-dup & QoS~2 everywhere & 100\,\% delivery measured under link drops, at a third of QoS~2's latency on a stable link; QoS~2 reserved for rare transition alerts (Sec.~\ref{sec:eval}). \\
+Link & Wi-Fi/LTE (IP) & LoRaWAN & 0.5\,msg/s of 313\,B JSON and OTA images of 1.3\,MB exceed LoRaWAN duty-cycle budgets; LoRaWAN would suit warehouse sensors. \\
+Encoding & JSON & CBOR/Protobuf & 5.6$\times$ larger than a binary layout, but self-describing and natively handled by Node-RED and Grafana; negligible at LTE bandwidth. \\
+Firmware runtime & C++ / FreeRTOS & MicroPython & Deterministic timing (no garbage-collection pauses), TFLite Micro and esp-mqtt with mTLS available natively. \\
+Toolchain & pioarduino 55.03.39 (Arduino-ESP32 3.3.9, IDF 5.5.4) & PlatformIO \texttt{espressif32} & The official platform is frozen on Arduino core 2.x; the community platform tracks current ESP-IDF. \\
+Time-series DB & InfluxDB~3 Core & InfluxDB~2 / TimescaleDB & Current major release (Rust, Arrow/Parquet), SQL via Flight SQL; v2 is in maintenance. \\
+Live UI transport & FastAPI WebSocket & MQTT over WebSockets & Browsers never hold broker credentials and the broker exposes no WebSocket listener (smaller attack surface). \\
+Crypto & ECDSA P-256 & RSA-2048 & Equivalent to RSA-3072 strength, smaller keys and less handshake computation on the ESP32. \\
+Model & 3-class dense int8 & Autoencoder / float & Labels identify the fault type for the technician; int8 needs no floating-point kernels and showed no measurable accuracy loss. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Why MQTT and not CoAP}
+CoAP would reduce per-message overhead, and its observe option can push updates. Three requirements favoured MQTT.
+First, one reading has several independent consumers (ingestion, live interface, tests), which maps directly to
+publish/subscribe. Second, the LWT detects a vanished van without polling. Third, broker-side access control gives
+a single place to enforce identity. The cost is a permanent TCP connection, which is acceptable because the van
+supplies power. For battery-powered sensors inside individual boxes we would choose CoAP over 6LoWPAN and
+translate it to MQTT at the van.
+
+\subsection{Why not LoRaWAN for the van link}
+Table~\ref{tab:lora} applies the LoRa time-on-air formula to the 56-byte binary form of our telemetry plus 13 bytes
+of LoRaWAN overhead, at 125\,kHz bandwidth and coding rate 4/5. Under a 1\,\% duty cycle, even the fastest setting
+permits only one message every 12.8\,s, compared with the one every 2\,s that we send. The 313-byte JSON message
+exceeds the largest LoRaWAN payload, and a 1.27\,MB firmware image is out of reach. LoRaWAN remains attractive as
+a low-rate backup channel for alerts.
+
+\begin{table}[t]
+\caption{Calculated LoRaWAN airtime for one 56-byte reading}\label{tab:lora}
+\centering\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Spreading factor & Airtime & Min.\ interval (1\,\%) & Max.\ per day \\ \midrule
+SF7 & 128\,ms & 12.8\,s & 6\,736 \\
+SF9 & 411\,ms & 41.1\,s & 2\,104 \\
+SF10 & 739\,ms & 73.9\,s & 1\,168 \\
+SF12 & 2\,957\,ms & 295.7\,s & 292 \\ \midrule
+\multicolumn{3}{@{}l}{Required by SP-01 (one reading every 2\,s)} & 43\,200 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=============================================================================
+\section{Embedded Firmware (CLO-2)}\label{sec:fw}
+\subsection{Hardware abstraction}
+The firmware is split into a portable library (\texttt{coldchain\_core}) and ESP32 bindings. The interfaces
+\texttt{IClimateSensor}, \texttt{IDoorSensor}, \texttt{IVibrationSensor}, \texttt{IActuators} and
+\texttt{IClock} separate the control logic from the DHT22, GPIO, ADC, relay and PWM drivers. The control logic
+therefore contains no Arduino call at all. The same source file is compiled for the ESP32 and, on a development
+PC, for unit tests in which a mock clock can jump forward by hours.
+
+\subsection{Task model}
+Table~\ref{tab:tasks} lists the FreeRTOS tasks. Periodic tasks use \texttt{vTaskDelayUntil}, which keeps the period
+constant even if the work inside varies. The control task has the highest application priority and runs on core~1,
+while communication runs on core~0 next to the Wi-Fi stack. Tasks exchange data only through queues and a
+mutex-protected snapshot (Fig.~\ref{fig:tasks}). The MQTT library starts a task of its own, which we pin to core~0 for the reason given in Section~\ref{sec:e2eproblems}. No application task calls \texttt{delay()}, so a slow TLS
+reconnection cannot block the safety loop. The acknowledge button uses an interrupt with a 200\,ms software debounce;
+the handler only sets a flag, which the control task reads in its next cycle.
+
+\begin{table}[t]
+\caption{FreeRTOS tasks of the van node}\label{tab:tasks}
+\centering\footnotesize
+\begin{tabular}{@{}lrrrp{0.33\columnwidth}@{}}
+\toprule
+Task & Core & Prio. & Period & Work \\ \midrule
+control & 1 & 4 & 1\,s & Sensors, FSM, actuators, telemetry \\
+vibration & 1 & 3 & 2\,s & 256 samples, features, inference \\
+comms & 0 & 2 & 50\,ms & Publish, replay buffer, commands \\
+display & 1 & 1 & 0.5\,s & OLED status page \\
+ota & 0 & 2 & on demand & Download, verify, switch slot \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,>={Stealth[length=1.8mm]},
+ b/.style={draw,rounded corners=2pt,minimum height=7mm,minimum width=16mm,align=center,fill=white},
+ q/.style={draw,fill=orange!12,minimum height=6mm,minimum width=15mm,align=center}]
+\node[b,fill=green!10] (s) at (0,0) {Sensors\\(HAL)};
+\node[b,fill=blue!8] (c) at (2.9,0) {control\\1\,s};
+\node[b,fill=green!10] (a) at (5.8,0) {Actuators\\(HAL)};
+\node[b,fill=blue!8] (v) at (0,-1.5) {vibration\\TinyML, 2\,s};
+\node[q] (m) at (2.9,-1.5) {snapshot\\(mutex)};
+\node[b,fill=blue!8] (d) at (5.8,-1.5) {display\\0.5\,s};
+\node[q] (o) at (0,-3) {out queue\\16 msgs};
+\node[b,fill=blue!8] (n) at (2.9,-3) {comms\\50\,ms};
+\node[q] (r) at (5.8,-3) {ring buffer\\48 msgs};
+\node[b,fill=gray!10] (k) at (2.9,-4.3) {MQTT over mTLS};
+\draw[->] (s)--(c); \draw[->] (c)--(a); \draw[->] (v)--(m); \draw[<->] (c)--(m); \draw[->] (m)--(d);
+\draw[->] (c.south west) -- ++(-0.35,-0.45) -| ([xshift=-4mm]v.west) |- (o.west);
+\draw[->] (o)--(n); \draw[<->] (n)--node[above,font=\tiny]{offline}(r); \draw[<->] (n)--(k);
+\end{tikzpicture}
+\caption{Data flow between tasks. Blue: tasks; orange: shared structures. The control path in the top row has no
+dependency on the network.}\label{fig:tasks}
+\end{figure}
+
+\subsection{Safety FSM}
+The FSM (Fig.~\ref{fig:fsm}) is a function of its inputs, its timers and a monotonic millisecond clock, which makes
+it deterministic and testable. Let $T$ be the temperature, $t_x$ the time since the band was left and $t_d$ the
+time since the door was opened. A \emph{critical} condition is
+\begin{equation}
+C = \mathrm{fault}\,\lor\,(T\ge 12)\,\lor\,(T\le 0)\,\lor\,(t_x\ge 20\,\mathrm{s})\,\lor\,(t_d\ge 30\,\mathrm{s})
+\label{eq:crit}
+\end{equation}
+and a \emph{warning} is
+\begin{equation}
+W = (T\notin[2,8])\,\lor\,(t_d\ge 10\,\mathrm{s})\,\lor\,\mathrm{anomaly}.
+\label{eq:warn}
+\end{equation}
+NORMAL and PRE\_ALERT move to BREACH when $C$ holds, and to PRE\_ALERT when only $W$ holds. BREACH ends only when
+neither $C$ nor a cold-chain warning remains, and RECOVERY then requires a stable window of 15\,s before returning
+to NORMAL. This asymmetry prevents flapping: entering an alarm is fast, leaving it is slow. A compressor
+anomaly alone is a maintenance condition. It leads to PRE\_ALERT but never to BREACH, and it cannot keep a van in
+BREACH.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[->, >={Stealth[length=2mm]}, node distance=17mm and 23mm, every state/.style={minimum size=11mm, font=\tiny\bfseries, inner sep=0pt}, every edge/.style={draw, thick}]
+\node[state, fill=green!15] (n) {NORMAL};
+\node[state, fill=yellow!25, right=of n] (p) {PRE\_ALERT};
+\node[state, fill=red!20, below=of p] (b) {BREACH};
+\node[state, fill=blue!12, below=of n] (r) {RECOVERY};
+\path (n) edge[bend left=15] node[above, font=\tiny]{out of band / door / anomaly} (p)
+      (p) edge[bend left=15] node[below, font=\tiny]{clear} (n)
+      (p) edge node[right, font=\tiny, align=left]{excursion $>$ budget\\door $>$ 30\,s} (b)
+      (n) edge node[sloped, above, font=\tiny]{$\ge$12\,\textdegree C, $\le$0\,\textdegree C, fault} (b)
+      (b) edge[bend left=15] node[below, font=\tiny]{cleared} (r)
+      (r) edge[bend left=15] node[above, font=\tiny]{any violation} (b)
+      (r) edge node[left, font=\tiny]{stable 15\,s} (n);
+\end{tikzpicture}
+\caption{Four-state cold-chain safety FSM (demo-profile timings).}
+\label{fig:fsm}
+\end{figure}
+
+Table~\ref{tab:trans} lists the complete transition function. Conditions are evaluated from top to bottom and the first match
+applies, so every combination of state and input has exactly one result.
+
+\begin{table}[t]
+\caption{Transition function of the safety FSM}\label{tab:trans}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\columnwidth}lll@{}}
+\toprule
+State & Condition & Next state & Buzzer \\ \midrule
+NORMAL or & $C$ & BREACH & Until ack. \\
+PRE\_ALERT & $W$ & PRE\_ALERT & 1\,s per 5\,s \\
+ & otherwise & NORMAL & Off \\ \midrule
+BREACH & $C$ or cold-chain $W$ & BREACH & Until ack. \\
+ & otherwise & RECOVERY & Off \\ \midrule
+RECOVERY & $C$ or cold-chain $W$ & BREACH & Until ack. \\
+ & anomaly only & PRE\_ALERT & 1\,s per 5\,s \\
+ & stable for 15\,s & NORMAL & Off \\
+ & otherwise & RECOVERY & Off \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every new breach clears the previous acknowledgement, so a second event cannot be hidden by an earlier key press.
+Acknowledging silences the buzzer, but the red LED stays on until conditions recover. Timer arithmetic uses unsigned
+subtraction, which a unit test verifies across the 49-day wrap-around of \texttt{millis()}.
+
+\subsection{Sensor faults and compressor control}
+Listing~\ref{lst:fault} shows how the controller treats failed readings. One or two failed reads keep the last good
+value, because a DHT22 occasionally misses a reading and needs time after power-up. The third consecutive failure is
+passed to the FSM as NaN and becomes a \emph{SENSOR\_FAULT} breach. In that state the compressor \emph{holds} its
+last command. Switching it off could overheat the load and switching it on could freeze it, so without a
+measurement the least dangerous choice is not to change anything and to call a human.
+
+\begin{lstlisting}[caption={Fault handling in the controller (abridged).},label={lst:fault}]
+if (r.climate.ok) {
+  fails_ = 0; last_good_ = r.climate; have_good_ = true;
+} else if (++fails_ < kFaultReads) {   // kFaultReads = 3
+  if (!have_good_) return r;           // still booting
+  r.climate = last_good_;              // hold last value
+}
+// persistent failure reaches the FSM as NaN -> BREACH
+const float t = r.climate.ok ? r.climate.temp_c : NAN_F();
+r.transition = fsm_.step({t, hum, door, anomaly}, now);
+\end{lstlisting}
+
+In normal operation a thermostat with hysteresis switches the compressor on at 6.0\degc{} and off at 3.5\degc. The
+2.5\,K band keeps the temperature well inside 2--8\degc{} while limiting the number of compressor starts.
+
+\subsection{On-device TinyML}\label{sec:tinyml}
+Every 2\,s the vibration task acquires $N=256$ samples at $f_s=1$\,kHz and computes the eight features in
+Table~\ref{tab:feat}. Amplitudes at known frequencies are computed with the Goertzel
+algorithm~\cite{goertzel1958}, which needs one multiplication per sample and no buffer for a full spectrum:
+\begin{equation}
+s_n = x_n + 2\cos\!\left(\frac{2\pi f}{f_s}\right)s_{n-1} - s_{n-2}.
+\end{equation}
+The amplitude follows from the last two values of $s$. With three target frequencies this is far cheaper than a
+256-point FFT.
+
+\begin{table}[t]
+\caption{Vibration features}\label{tab:feat}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.62\columnwidth}@{}}
+\toprule
+Feature & What it reveals \\ \midrule
+RMS & Overall vibration energy \\
+Peak & Largest impact in the window \\
+Crest factor & Peak divided by RMS; rises with isolated impacts \\
+Kurtosis & Impulsiveness; high for early bearing defects \\
+Amplitude at 50\,Hz & Shaft frequency; grows with imbalance \\
+Amplitude at 100\,Hz & Second harmonic; mechanical looseness \\
+Amplitude at 157\,Hz & Outer-race bearing defect frequency \\
+RMS of first difference & High-frequency energy \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A dense network with layers of 16, 12 and 3 neurons classifies \emph{normal}, \emph{imbalance} and \emph{bearing
+wear}. It has 387 parameters. Because Wokwi's accelerometer produces static values, \texttt{IVibrationSensor} is
+implemented by a physics-based synthesiser whose fault severity is set by a potentiometer. It adds a shaft
+component, its harmonic, noise and, for bearing wear, periodic impacts that excite a decaying 400\,Hz resonance.
+The training set of 4\,500 windows uses the same signal model with deliberate confounders: early-stage faults that
+overlap healthy units, and random single impacts that mimic a slammed door or a road bump.
+
+Full-integer post-training quantisation~\cite{jacob2018} maps each real value $r$ to an 8-bit integer $q$ with
+$r = S(q-Z)$, where the scale $S$ and zero point $Z$ are taken from representative data. The result is a
+3\,672-byte model that needs only the FullyConnected and Softmax kernels. We reserve an 8\,kB arena, and the start-up
+log reports that 812 bytes of it are used. The anomaly score is one minus the probability of \emph{normal}. A debouncer
+raises the flag after three windows above 0.6 and clears it after three windows below 0.4;
+Section~\ref{sec:early} explains why three are needed.
+
+\subsection{Resource footprint}
+Table~\ref{tab:footprint} shows that the image fills about two thirds of its update slot and less than a third
+of the static RAM. Most of the image is the Wi-Fi, TLS and TensorFlow Lite Micro code; the model itself
+accounts for less than 0.3\,\%. The largest single RAM item under our control is the store-and-forward buffer, which
+is allocated statically so that a long blackout cannot exhaust the heap.
+
+\begin{table}[t]
+\caption{Firmware resource footprint (van-01, ESP32)}\label{tab:footprint}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lr@{}}
+\toprule
+Item & Size \\ \midrule
+Application image (flash, of 1\,966\,080\,B slot) & 1\,275\,001\,B (64.8\,\%) \\
+Static RAM (of 327\,680\,B) & 97\,684\,B (29.8\,\%) \\
+int8 model / tensor arena & 3\,672\,B / 8\,192\,B \\
+Store-and-forward buffer (48 $\times$ 680\,B) & 32\,640\,B \\
+Task stacks: control / vibration / display / comms / OTA & 8 / 8 / 4 / 8 / 10\,kB \\
+Partition layout & bootloader, nvs, otadata, ota\_0, ota\_1 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+%=============================================================================
+\section{Networking and Protocols (CLO-3)}\label{sec:net}
+\subsection{Topic contract}
+Topics follow \texttt{coldchain/v1/\{device\}/\{channel\}} (Table~\ref{tab:topics}). The version segment lets a
+future message format run next to the current one. Placing the device identity in the topic lets the broker enforce
+authorisation with a single pattern, \texttt{coldchain/v1/\%u/...}, in which \texttt{\%u} is the identity taken from
+the client certificate.
+
+\begin{table}[t]
+\caption{MQTT contract (prefix \texttt{coldchain/v1/\{device\}/})}\label{tab:topics}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llll@{}}
+\toprule
+Channel & Dir. & QoS & Content \\ \midrule
+\texttt{telemetry} & up & 1 & 20 fields every 2\,s \\
+\texttt{alert} & up & 2 & FSM transition (from, to, reason) \\
+\texttt{status} & up & 1, retained & birth / LWT presence \\
+\texttt{ota/status} & up & 1 & OTA phase, version, slot \\
+\texttt{cmd/\{ack,reboot,ota\}} & down & 1 & operator / OTA commands \\
+\multicolumn{2}{@{}l}{\texttt{coldchain/ops/notifications}} & 1 & escalation events (UI) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+A telemetry message looks like this (abridged):
+\begin{center}\scriptsize
+\texttt{\{"v":1,"device":"van-01","seq":1234,"ts":1796570000123,}\\
+\texttt{"temp\_c":5.12,"hum\_pct":61.3,"door":false,"compressor":true,}\\
+\texttt{"state":"NORMAL","reason":"OK","anomaly":"normal",}\\
+\texttt{"anomaly\_score":0.031,"buffered":false,"infer\_us":812,...\}}
+\end{center}
+The \texttt{seq} counter identifies duplicates and gaps, and \texttt{ts} comes from SNTP. A device whose clock is not
+yet synchronised sends zero and is stamped on arrival, because a wrong timestamp in a regulatory record is worse
+than an approximate one.
+
+\subsection{Choice of QoS}
+QoS follows the meaning of each message rather than one global setting. Telemetry uses QoS~1: a duplicate is harmless
+because a point with the same device, tags and timestamp overwrites itself in the time-series database. FSM transitions use
+QoS~2 because a duplicated alert could reopen a closed incident. Presence is retained, so a new subscriber
+immediately learns which vans are online. Commands use QoS~1 and are not retained, so an old reboot command
+can never be executed by a van that reconnects later.
+
+\subsection{Presence and Last Will}
+On connecting, a van registers a retained LWT and publishes a retained birth message. If the link breaks, the
+broker publishes the LWT after 1.5 times the keepalive. With a keepalive of $K=15$\,s the detection time is
+\begin{equation}
+t_{LWT} \le 1.5\,K = 22.5\,\mathrm{s}.
+\end{equation}
+A shorter keepalive would detect losses faster but would raise false incidents in short tunnels. A planned
+disconnection for an update publishes \texttt{reason:"ota"} instead, so the control room can distinguish maintenance
+from a failure.
+
+\subsection{Store-and-forward}
+While the van is offline, messages enter a static ring buffer that drops the oldest entry when full. On
+reconnection, at most ten messages are replayed every 50\,ms, in order, with their original timestamps and a
+\texttt{buffered} flag. The flag keeps replayed points out of the latency statistics and stops the live view from
+showing old data as current. A buffer of $B$ messages covers a blackout of
+\begin{equation}
+t_{cover} = B / \lambda
+\end{equation}
+at message rate $\lambda$. The ESP32 stores $B=48$ messages, which covers 96\,s at 0.5\,msg/s. The simulator stores
+500 messages, or about 1\,000\,s. The ESP32 value is enough for tunnels and underpasses but not for long rural
+gaps; Section~\ref{sec:limits} proposes flash storage for that case. Drop-oldest was chosen because the most recent
+state matters most for the safety of the load.
+
+\subsection{Data volume}
+JSON costs 313\,B per telemetry message against 56\,B for an equivalent binary layout. At 0.5\,msg/s a van therefore
+sends 13.5\,MB of JSON payload per day instead of 2.4\,MB, before protocol overhead. On LTE this difference is small,
+and JSON can be read directly in Node-RED and in the logs. On a metered satellite or LPWAN link the binary
+form or CBOR would be the better choice.
+
+%=============================================================================
+\section{Edge and Cloud Pipeline (CLO-4)}\label{sec:pipe}
+\subsection{One-command deployment}
+A single \texttt{docker compose up} starts nine services in dependency order (Table~\ref{tab:services}). A one-shot
+\emph{setup} container generates the public-key infrastructure and all secrets, which makes installation identical on
+macOS, Windows and Linux. Health checks gate the start-up order: Node-RED, for example, waits until the broker accepts
+an authenticated client and the databases exist.
+
+\begin{table}[t]
+\caption{Services of the Docker stack}\label{tab:services}
+\centering\footnotesize
+\begin{tabular}{@{}llp{0.42\columnwidth}@{}}
+\toprule
+Service & Version & Role \\ \midrule
+setup & Alpine 3.22 & PKI, secrets, CRL renewal (one-shot) \\
+mosquitto & 2.1.4 & MQTT broker, mTLS only \\
+influxdb3 & 3.12.2 Core & Time-series and audit databases \\
+influx-init & 3.12.2 Core & Databases and retention (one-shot) \\
+nodered & 5.0.9 & Ingestion, escalation, operator API \\
+grafana & 13.3.2 & Dashboards and alert rules \\
+dashboard & Python 3.13 & Live WebSocket interface \\
+ota & nginx 1.29 & Firmware server, HTTPS with mTLS \\
+fleet-sim & Python & Eight simulated vans \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ingestion and privacy at the edge}
+Node-RED first checks that the device identifier in the payload matches the authenticated topic and discards the
+message if it does not. It then pseudonymises the driver identifier with a keyed HMAC~\cite{rfc2104},
+rounds GPS coordinates to about 1.1\,km, computes the end-to-end latency, and batches rows (200 rows or 1\,s) into the
+InfluxDB write interface. These steps happen \emph{before} storage, so the raw identifier never reaches a disk in the
+backend. Integer columns are declared explicitly because JSON cannot distinguish \texttt{61} from \texttt{61.0}, while
+InfluxDB fixes a column's type on the first write. Without the declaration, a whole-number reading that happens to
+arrive first would make later decimal values fail.
+
+\subsection{Storage schema}
+Table~\ref{tab:schema} lists the schema. Tags hold low-cardinality identifiers used for filtering, and fields hold
+measured values. Telemetry is kept for 30 days and audit records for 365 days, in separate databases with separate
+retention rules.
+
+\begin{table}[t]
+\caption{InfluxDB~3 schema}\label{tab:schema}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.32\columnwidth}p{0.36\columnwidth}@{}}
+\toprule
+Table (DB) & Tags & Fields \\ \midrule
+telemetry (coldchain, 30\,d) & device, state, reason, anomaly, driver\_pid, fw & temp\_c, hum\_pct, door, compressor, vib\_rms, anomaly\_score, lat, lon, seq, buffered, buf\_depth, e2e\_latency\_ms, infer\_us \\
+alerts & device, from, to, reason & temp\_c, seq \\
+device\_status & device, reason & online, fw \\
+notifications & device, kind, tier, reason & message \\
+ota\_events & device, phase & version, running, detail \\
+audit (audit, 365\,d) & actor, action, device & detail, source\_ip \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Incident escalation}
+An escalation engine opens an incident on every BREACH or LWT. An unacknowledged incident moves from the on-call
+dispatcher (tier~1) to the quality manager (tier~2, after 60\,s) and the responsible pharmacist (tier~3, after 180\,s).
+Fig.~\ref{fig:esc} shows the path of a breach from the sensor to a human and back. Operator commands require an
+API key, are checked against an allow-list, and are written to the audit database together with the name of the
+operator and the source address.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\tiny, >={Stealth[length=1.6mm]}, every node/.append style={fill=white, inner sep=1pt}]
+\foreach \x/\n in {0/ESP32 FSM,1.55/Mosquitto,3.1/Node-RED,4.65/InfluxDB,6.2/Operator}{
+  \node[draw, fill=gray!10, minimum width=13mm, inner sep=2pt, align=center] at (\x,0.45) {\n};
+  \draw[gray] (\x,-0.2) -- (\x,-5.0);}
+\draw[->] (0,-0.5) -- node[above]{alert QoS2 BREACH} (1.55,-0.5);
+\draw[->] (1.55,-0.75) -- node[above]{PUBLISH (exactly once)} (3.1,-0.75);
+\draw[->] (3.1,-1.0) -- node[above]{alerts + notification row} (4.65,-1.0);
+\draw[->] (3.1,-1.4) -- node[above, pos=0.65]{T1 dispatcher} (6.2,-1.4);
+\node[align=left, anchor=west] at (3.15,-1.85) {+60\,s unacked};
+\draw[->] (3.1,-2.2) -- node[above, pos=0.7]{T2 QA manager} (6.2,-2.2);
+\draw[->] (6.2,-2.7) -- node[above, pos=0.3]{POST /api/ack (API key)} (3.1,-2.7);
+\draw[->] (3.1,-3.0) -- node[above]{audit row} (4.65,-3.0);
+\draw[->] (3.1,-3.35) -- node[above]{cmd/ack QoS1} (1.55,-3.35);
+\draw[->] (1.55,-3.6) -- node[above]{deliver} (0,-3.6);
+\node[align=left, anchor=west] at (0.05,-4.0) {buzzer silenced,\\red LED kept};
+\draw[->] (0,-4.6) -- node[above]{alert RECOVERY$\rightarrow$NORMAL} (3.1,-4.6);
+\draw[->] (3.1,-4.85) -- node[above, pos=0.7]{incident closed} (6.2,-4.85);
+\end{tikzpicture}
+\caption{Breach escalation and acknowledgement sequence.}
+\label{fig:esc}
+\end{figure}
+
+\subsection{Dashboards and alert rules}
+Grafana is provisioned entirely from files: two SQL data sources, a dashboard with 15 panels
+(Fig.~\ref{fig:grafana}) and two alert rules. The first rule fires when a van stays above 8\degc{} for more than one
+minute, and the second when a van has been silent for more than two minutes. They act as an independent second check
+in case the on-device alarm or the LWT fails, and their notifications are written to the same audit log. The live
+interface (Fig.~\ref{fig:live}) serves a different purpose: it shows the current state with minimal delay and needs no
+login to a database.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{grafana_fleet.png}
+\caption{Grafana operations dashboard provisioned as code: KPI tiles, live fleet table with FSM state,
+compartment temperature against the WHO band, per-van FSM state timeline, on-device TinyML anomaly score and
+end-to-end latency (45-minute soak with chaos injection).}
+\label{fig:grafana}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{live_dashboard.png}
+\caption{Live WebSocket fleet UI. Cards show per-van state, temperature sparkline against the safe band,
+actuator and buffer status; the event feed shows FSM transitions, LWT incidents, buffer replay and tiered
+escalations (T1--T3).}
+\label{fig:live}
+\end{figure*}
+
+\subsection{Lightweight digital twin}
+Retained presence, the incident state in Node-RED and the in-memory fleet model of the live interface together form a
+lightweight digital twin. The reported state flows upwards in telemetry, and the desired state flows downwards
+through \texttt{cmd/*}. A reported change confirms a command: after an acknowledgement, for example, the van's buzzer
+stops and the incident no longer escalates.
+
+%=============================================================================
+\section{Security and Lifecycle Management (CLO-4)}\label{sec:sec}
+\subsection{Trust boundaries}
+Fig.~\ref{fig:trust} shows the trust boundaries. The van and the public network are treated as hostile: a van may be
+stolen and its network observed. The Docker network is semi-trusted, and the operator host, which holds the
+signing keys, is the most trusted zone.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,>={Stealth[length=1.8mm]},
+ zn/.style={draw,dashed,rounded corners=3pt,minimum width=81mm,minimum height=11.5mm},
+ b/.style={draw,rounded corners=2pt,fill=white,align=center,minimum height=6.5mm}]
+\node[zn,fill=red!5] at (0,0) {}; \node[zn,fill=orange!6] at (0,-2.1) {}; \node[zn,fill=green!6] at (0,-4.2) {};
+\node[anchor=west,font=\scriptsize\bfseries,align=left] at (-4,0) {Untrusted}; 
+\node[anchor=west,font=\scriptsize\bfseries,align=left] at (-4,-2.1) {Semi-\\trusted}; 
+\node[anchor=west,font=\scriptsize\bfseries,align=left] at (-4,-4.2) {Trusted};
+\node[b] (v) at (-1.3,0) {Van, own key pair}; \node[b] (w) at (2.3,0) {Public network, browser};
+\node[b] (m) at (-1.5,-2.1) {Broker, OTA server}; \node[b] (n) at (2.0,-2.1) {Node-RED, DB, Grafana, UI};
+\node[b] (c) at (-1.5,-4.2) {CA key, OTA signing key}; \node[b] (g) at (2.2,-4.2) {CI release job};
+\draw[<->,thick] (v)--node[right]{mTLS + ACL}(m); \draw[->,thick] (w)--node[right]{login, API key}(n);
+\draw[->,thick] (c)--node[right]{certificates, signed image}(m); \draw[->,thick] (g)--(c);
+\end{tikzpicture}
+\caption{Trust boundaries. The keys that can create identities or firmware never enter the semi-trusted zone.}
+\label{fig:trust}
+\end{figure}
+
+\subsection{Public-key infrastructure}
+A root CA (ECDSA P-256, \texttt{pathlen:0}) issues the certificates in Table~\ref{tab:pki}. The extended key usage
+separates servers from clients, so a stolen van certificate cannot be used to impersonate the broker. We chose
+P-256 because it offers security comparable to RSA-3072~\cite{nist80057} with much smaller keys, which matters on a
+microcontroller.
+
+\begin{table}[t]
+\caption{Certificates and keys}\label{tab:pki}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.31\columnwidth}cp{0.46\columnwidth}@{}}
+\toprule
+Identity & No. & Allowed use \\ \midrule
+Root CA & 1 & Sign certificates and the CRL; offline \\
+Broker, OTA server & 2 & \texttt{serverAuth} only \\
+Vans 01--10 & 10 & \texttt{clientAuth}; MQTT and firmware download \\
+Node-RED, dashboard, operations, benchmark & 4 & \texttt{clientAuth}; MQTT only \\
+OTA signing key & 1 & Sign firmware; unrelated to TLS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Authorisation}
+Mosquitto requires a client certificate on its only listener and maps the certificate's common name to the MQTT
+username. Table~\ref{tab:acl} shows the resulting rights. A compromised van can lie about its own temperature, but
+it cannot impersonate another van or send commands. The dashboard identity is read-only, so a flaw in the web
+interface cannot be used to control a van. Each container receives only the CA certificate and its own key pair, and
+the end-to-end test asserts that no running service can read the CA key or the signing key.
+
+\begin{table}[t]
+\caption{Topic rights per identity (least privilege)}\label{tab:acl}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.33\columnwidth}p{0.36\columnwidth}@{}}
+\toprule
+Identity & May publish & May read \\ \midrule
+Van $i$ & Own telemetry, alert, status, OTA status & Own commands \\
+Node-RED & Commands, notifications & All device data \\
+Dashboard & Nothing & All device data, notifications \\
+Operations & Commands & Status, OTA status \\
+Benchmark & \texttt{bench/\#} & \texttt{bench/\#} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Revocation and a lesson in availability}\label{sec:crl}
+A lost van is cut off by adding its certificate to a certificate revocation list (CRL), which both the broker and the
+OTA server enforce. A review of the running system revealed a design error in this control. A CRL carries its
+own expiry date, ours was valid for 30 days, and nothing renewed it. OpenSSL treats an expired CRL as a verification
+failure, so 30 days after installation the broker would have rejected \emph{every} client, not only revoked ones. We
+reproduced the failure by verifying a valid certificate against the list at a simulated date 31 days ahead
+(\texttt{error 12: CRL has expired}). The setup container now re-signs the list at every start with a validity of
+365 days, revoked entries remain listed, and the end-to-end test fails if less than seven days remain. The
+case shows that a security mechanism is also an availability risk and needs its own monitoring.
+
+\subsection{Threat model}
+Table~\ref{tab:stride} maps the STRIDE categories~\cite{shostack2014} to controls, and Table~\ref{tab:owasp} covers the
+OWASP IoT Top~10~\cite{owasp}. The remaining risks are stated openly. A van with a stolen key can send
+false readings until it is revoked. The operator name in the audit log is supplied by the client and is only as
+trustworthy as the API key. Traffic between Node-RED, Grafana and InfluxDB is plain HTTP inside the private Docker
+network, protected by a bearer token, and should be encrypted if the services are ever placed on separate hosts.
+
+\begin{table}[t]
+\caption{STRIDE threats and controls}\label{tab:stride}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.72\columnwidth}@{}}
+\toprule
+Threat & Control (and automated test) \\ \midrule
+Spoofing & mTLS + CN-as-username; no-certificate client rejected (E2E test) \\
+Tampering & TLS integrity; ECDSA-signed firmware; tampered image rejected \\
+Repudiation & Authenticated API and 365-day audit DB \\
+Info.\ disclosure & TLS on device links; HMAC pseudonyms; GPS rounding; database bound to localhost \\
+DoS & Size/inflight/queue limits; local FSM works offline \\
+Elevation & Per-identity ACL; spoofed and read-only publishes denied (E2E test) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{OWASP IoT Top 10 coverage}\label{tab:owasp}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.34\columnwidth}p{0.58\columnwidth}@{}}
+\toprule
+Risk & Mitigation \\ \midrule
+I1 Weak passwords & X.509 only on devices; random per-install secrets \\
+I2 Insecure services & TLS-only listeners; no broker WebSocket; DB on localhost \\
+I3 Insecure interfaces & API key (constant-time), allow-list, input validation \\
+I4 No secure update & Signed A/B OTA, anti-downgrade, rollback \\
+I5 Outdated components & Fixed versions; CI rebuilds \\
+I6 Privacy & Pseudonymisation, minimisation, retention \\
+I7 Insecure transfer & TLS 1.2+/1.3 on all device and MQTT links \\
+I8 Device management & Presence/LWT, OTA status, CRL revocation \\
+I9 Insecure defaults & No anonymous access, sign-up disabled \\
+I10 Physical hardening & Future: Secure Boot v2, flash encryption \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Signed A/B updates with rollback}
+Fig.~\ref{fig:ota} summarises the update protocol. A command carries the version, URL, SHA-256 digest and
+signature. The device rejects non-HTTPS addresses and versions that are not newer, streams the image over HTTPS
+with mutual TLS into the inactive slot, reads the written flash back to recompute the digest, and verifies the ECDSA
+signature with an embedded public key. Only then does it switch the boot slot. The new image starts in the state
+\texttt{PENDING\_VERIFY} and must reconnect to the broker within 90\,s. Otherwise it marks itself invalid and
+the bootloader restores the previous slot, which then reports \texttt{rolled\_back}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\tiny, >={Stealth[length=1.6mm]}, every node/.append style={fill=white, inner sep=1pt}]
+\foreach \x/\n in {0/CI / ops,1.9/Broker,3.8/OTA server,5.7/ESP32}{
+  \node[draw, fill=gray!10, minimum width=13mm, inner sep=2pt] at (\x,0.45) {\n};
+  \draw[gray] (\x,-0.2) -- (\x,-4.6);}
+\draw[->] (0,-0.5) -- node[above]{upload image} (3.8,-0.5);
+\draw[->] (0,-0.85) -- node[above]{cmd/ota \{ver,url,sha,sig\}} (1.9,-0.85);
+\draw[->] (1.9,-1.15) -- node[above]{deliver} (5.7,-1.15);
+\node[anchor=east, align=right] at (5.65,-1.5) {anti-downgrade check};
+\draw[->] (5.7,-2.0) -- node[above]{GET (mTLS)} (3.8,-2.0);
+\draw[->] (3.8,-2.4) -- node[above]{image $\rightarrow$ slot B} (5.7,-2.4);
+\node[anchor=east, align=right] at (5.65,-2.85) {SHA-256 + ECDSA verify\\set boot slot, reboot};
+\node[anchor=east, align=right] at (5.65,-3.35) {PENDING\_VERIFY:\\reconnect $\le$90\,s?};
+\draw[->] (5.7,-3.85) -- node[above]{ota/status committed} (1.9,-3.85);
+\draw[->, dashed] (5.7,-4.3) -- node[above]{else rollback $\rightarrow$ rolled\_back} (1.9,-4.3);
+\end{tikzpicture}
+\caption{Signed A/B OTA update with automatic rollback.}
+\label{fig:ota}
+\end{figure}
+
+Verification is separate from transport on purpose. TLS proves which server sent the image, whereas the signature
+proves who \emph{built} it. A compromised update server can therefore refuse service but cannot install
+its own firmware. The signing key is separate from all TLS keys; tagged releases are signed in CI from a repository
+secret, and demonstration releases on the operator's workstation.
+
+Memory shaped the implementation. A classic ESP32 has enough heap for only one mbedTLS session (about 40\,kB), so
+the device pauses MQTT during the download, after announcing it. Telemetry and alerts accumulate in the ring
+buffer and are replayed afterwards. At the server's paced rate of 32\,kB/s the image needs at least 39\,s, which fits
+within the 96\,s that the buffer covers. In Wokwi the download is slower, so the oldest samples can be dropped.
+
+\subsection{Problems found only end to end}\label{sec:e2eproblems}
+Four problems appeared only when the real binary ran against the real stack. First, another Windows process had
+already bound \texttt{[::1]:8443}. The simulator's gateway used IPv6 loopback, reached that process instead of
+Docker, and the handshake ended with an unexpected close. Moving the host port to 18443 solved it. Second, the
+gateway buffered the complete response while the simulated device read slowly. nginx considered the connection idle
+and closed it after its 75\,s keep-alive time-out, which cut the image at about 75\,\%. Pacing the server and
+extending the time-out solved it.
+
+The other two were timing faults inside the firmware. Third, the MQTT library creates its task without a fixed core.
+During the TLS handshake this task held a lock that the Wi-Fi task also needed, so FreeRTOS raised its priority from 3
+to 23 (priority inheritance). When it happened to run on core~1, it stopped the safety loop for 8 to 10\,s. We pinned the
+task to core~0, and the control task now logs a warning whenever a cycle is more than one second late. No such warning
+appeared in the tests that followed. Fourth, on some boots the display task drew its first frame before the control task had
+produced any data. It then tried to print an unset text pointer and never returned, so the screen stayed on its
+start-up message. Every field now has a printable default. None of the four problems was visible in unit tests, which justifies the effort spent on
+full-stack testing.
+
+\subsection{CI/CD and quality assurance}
+Every push starts six GitHub Actions jobs (Fig.~\ref{fig:ci}). Successful runs of the complete pipeline took between 18
+and 30 minutes. Version tags additionally build, sign and publish release images. Table~\ref{tab:tests} groups the
+automated checks.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,>={Stealth[length=1.8mm]},
+ b/.style={draw,rounded corners=2pt,align=center,minimum height=8mm,minimum width=25mm,fill=blue!6}]
+\node[b,fill=gray!12] (p) at (0,0) {git push};
+\node[b] (u) at (-2.9,-1.4) {Unit tests\\mocked HAL (25)}; \node[b] (y) at (0,-1.4) {Python tests\\(23)};
+\node[b] (t) at (2.9,-1.4) {Train model,\\accuracy $\ge$90\,\%};
+\node[b] (f) at (-2.9,-2.8) {Build 3 ESP32\\images}; \node[b] (e) at (0,-2.8) {Full stack,\\23 checks};
+\node[b] (s) at (2.9,-2.8) {No secrets\\in repository};
+\node[b,fill=green!10] (r) at (0,-4.2) {Tag: build, sign,\\publish release};
+\draw[->] (p)--(u); \draw[->] (p)--(y); \draw[->] (p)--(t); \draw[->] (u)--(f);
+\draw[->] (p.east) to[bend left=12] (4.45,-1.4) |- (s.east);
+\draw[->] (p.south west) to[bend right=8] (-1.45,-2) |- (e.west);
+\draw[->,dashed] (e)--(r);
+\end{tikzpicture}
+\caption{Continuous integration. The firmware is built only after its unit tests pass; releases are triggered by version
+tags.}\label{fig:ci}
+\end{figure}
+
+\begin{table}[t]
+\caption{Automated verification}\label{tab:tests}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.27\columnwidth}cp{0.55\columnwidth}@{}}
+\toprule
+Suite & \# & Examples \\ \midrule
+FSM (native) & 11 & Excursion timing, freezing, door, recovery and relapse, anomaly never escalates, clock wrap-around \\
+Controller, mocks & 4 & Three failed reads lead to a breach; single glitch tolerated; acknowledgement; door cycle \\
+Buffer, features, ML & 6 & FIFO and drop-oldest; golden vector C++ vs.\ Python; Goertzel; debouncer \\
+Contract, OTA logic & 4 & JSON schema, NaN becomes null, overflow detected; anti-downgrade \\
+Python & 23 & FSM mirror, ring buffer, stale replay ignored \\
+Full stack & 23 & Health, ingestion, pseudonyms, mTLS, ACL, key custody, API, audit, OTA identity, CRL lifetime, dashboards \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The golden-vector test deserves a note. The features are computed in Python for training and in C++ on the device, and
+any difference would silently reduce accuracy. The test feeds one recorded window to the C++ code and requires all
+eight features to match the Python values within a tolerance of $10^{-4}$ (absolute plus relative).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{vscode_wokwi_ota.png}
+\caption{Development workstation (Windows): the repository in VS Code, the van-01 ESP32 in the Wokwi simulator, and the
+terminal running \texttt{ota\_release.py}: v1.1.0 is downloaded, verified and committed in slot \texttt{app1}; the
+fault-injected v1.2.0 fails its self-test and the bootloader rolls back to v1.1.0.}
+\label{fig:workstation}
+\end{figure*}
+
+%=============================================================================
+\section{Evaluation}\label{sec:eval}
+\subsection{Setup}
+Table~\ref{tab:setup} summarises the experiments. All network experiments ran on the team's Windows workstation with
+Docker Desktop on 23~December 2026, against the same mutually authenticated broker that serves the vans. Latency is
+measured from the moment of publishing to the moment of reception by a second client on the same host, so both
+timestamps come from one clock.
+
+\begin{table}[t]
+\caption{Experiments}\label{tab:setup}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.29\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+Experiment & Design \\ \midrule
+Model accuracy & 1\,200 held-out windows (Python) and 1\,200 from the firmware's C++ code \\
+Early detection & 500 windows for each of 10 severities and 2 faults; 43\,200 healthy windows (24\,h) \\
+Breach timing & 1\,000 closed-loop trials per scenario \\
+Packet loss & 0, 5, 10, 20\,\% with \texttt{tc-netem}; 3 QoS levels; 300 messages; 2 runs \\
+Link interruptions & 4 link conditions, 3 QoS levels, 300 messages at 50\,Hz, 5 runs each \\
+Connection set-up & 40 consecutive mTLS connections \\
+Full stack & 23 automated checks, live operation with fault injection \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{TinyML accuracy}
+On the independent test set the float32 and int8 models both reach 97.9\,\% accuracy, so quantisation costs nothing
+measurable. On windows produced by the \emph{firmware's own} C++ synthesiser and feature extractor, accuracy is
+97.75\,\%. Fig.~\ref{fig:cm} shows the confusion matrix and Table~\ref{tab:prf} the per-class metrics. Bearing wear has
+the highest precision, so a false bearing alarm is rare. Its lower recall on firmware signals (96.8\,\%) comes from
+faint, early-stage defects. Retraining from scratch with the fixed seed on a second machine produced a byte-identical
+model, which confirms that the training pipeline is reproducible.
+
+\begin{table}[t]
+\caption{Per-class metrics of the int8 model}\label{tab:prf}
+\centering\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Class & Precision & Recall & F1 & Recall (fw signals) \\ \midrule
+normal & 0.961 & 0.978 & 0.969 & 0.990 \\
+imbalance & 0.980 & 0.980 & 0.980 & 0.975 \\
+bearing wear & 0.997 & 0.980 & 0.988 & 0.968 \\ \midrule
+accuracy & \multicolumn{3}{c}{0.979} & 0.978 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\columnwidth]{confusion_matrix.png}
+\caption{Confusion matrix of the int8 model on the held-out test set.}
+\label{fig:cm}
+\end{figure}
+
+\subsection{How early is a fault detected?}\label{sec:early}
+Accuracy on a mixed test set hides an important question: how severe must a fault be before the model sees it?
+Fig.~\ref{fig:sev} plots the share of windows above the alarm threshold against fault severity, where 0 is the weakest
+simulated fault and 1 the strongest. At severity zero the model flags 53\,\% of imbalance and 24\,\% of bearing
+windows. At 0.05 it flags 89\,\% and 81\,\%, and from 0.10 upwards at least 99.8\,\%. The model is therefore
+sensitive to early faults.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rep,xlabel={Fault severity},ylabel={Windows flagged (\%)},xmin=0,xmax=0.6,ymin=0,ymax=105,legend pos=south east]
+\addplot[qz,thick,mark=*,mark size=1.6pt] coordinates {(0,52.6)(0.05,89.2)(0.1,100)(0.15,100)(0.2,100)(0.3,100)(0.4,100)(0.6,100)};
+\addplot[qo,thick,mark=square*,mark size=1.6pt] coordinates {(0,24.2)(0.05,80.6)(0.1,99.8)(0.15,100)(0.2,100)(0.3,100)(0.4,100)(0.6,100)};
+\legend{Imbalance,Bearing wear}
+\end{axis}
+\end{tikzpicture}
+\caption{Detection rate per window against fault severity (500 windows per point). Rates stay at 100\,\% up to
+severity 1.}\label{fig:sev}
+\end{figure}
+
+Sensitivity has a price. Among 43\,200 healthy windows, which correspond to 24 hours of operation, 590 (1.4\,\%) exceeded
+the threshold. (One healthy window in five contains a simulated door slam or road bump.) Table~\ref{tab:deb} shows the effect of the
+debouncer. Our first firmware required two consecutive windows, which still left ten false maintenance warnings per
+van per day. That is too many for a fleet, because operators learn to ignore a warning that is usually wrong. Requiring
+three windows removed all false alarms in this data set and delays detection by only two more seconds. If false windows
+are independent, the expected rate falls from about eight to about 0.1 per day. We therefore changed the firmware to
+three windows. A false warning could never cause a breach in either version, since the FSM treats it as a maintenance
+condition.
+
+\begin{table}[t]
+\caption{False maintenance warnings in 24\,h of healthy operation}\label{tab:deb}
+\centering\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Consecutive windows required & False warnings & Added delay \\ \midrule
+1 & 567 & 0\,s \\
+2 (first version) & 10 & 2\,s \\
+3 (current firmware) & 0 & 4\,s \\
+4 & 0 & 6\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Breach timing in closed loop}\label{sec:closed}
+We coupled the FSM to the thermal model of (\ref{eq:thermal}) and injected faults at random points of the thermostat cycle.
+During six hours without faults the temperature stayed between 3.40 and 6.13\degc, always inside the band.
+Fig.~\ref{fig:trace} shows one run with a compressor failure, and Table~\ref{tab:closed} summarises 1\,000 trials per
+scenario. We assume that a developed fault is flagged after three vibration windows, that is after 6\,s, which the
+detection rates in Fig.~\ref{fig:sev} support.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rep,height=56mm,xlabel={Time (s)},ylabel={Temperature (\textdegree C)},xmin=0,xmax=240,ymin=0,ymax=13.8,ytick={0,2,...,12}]
+\fill[green!14] (axis cs:0,2) rectangle (axis cs:240,8);
+\fill[yellow!55] (axis cs:66,0) rectangle (axis cs:126,0.75);
+\fill[red!45] (axis cs:126,0) rectangle (axis cs:167,0.75);
+\fill[blue!30] (axis cs:167,0) rectangle (axis cs:182,0.75);
+\node[font=\tiny] at (axis cs:95,0.38) {PRE\_ALERT}; \node[font=\tiny] at (axis cs:146,0.38) {BREACH}; \node[font=\tiny] at (axis cs:174.5,0.38) {REC};
+\draw[dashed,gray] (axis cs:60,0.75)--(axis cs:60,12.2); \node[font=\tiny,anchor=south] at (axis cs:60,12.1) {compressor fails};
+\draw[dashed,gray] (axis cs:135,0.75)--(axis cs:135,12.2); \node[font=\tiny,anchor=south] at (axis cs:135,12.1) {repaired};
+\node[font=\tiny,green!40!black,anchor=south east] at (axis cs:239,2.05) {WHO band};
+\addplot[qz,thick] coordinates {(0,5.08) (4,5.45) (8,5.94) (12,5.83) (16,5.51) (20,5.32) (24,5.13) (28,4.97) (32,4.79) (36,4.55) (40,4.40) (44,4.22) (48,4.02) (52,3.77) (56,3.58) (60,3.59) (64,4.01) (68,4.40) (72,4.81) (76,5.21) (80,5.63) (84,6.00) (88,6.38) (92,6.77) (96,7.14) (100,7.54) (104,7.87) (108,8.21) (112,8.59) (116,8.93) (120,9.27) (124,9.60) (128,9.96) (132,10.27) (136,10.28) (140,9.92) (144,9.61) (148,9.34) (152,9.06) (156,8.74) (160,8.44) (164,8.17) (168,7.87) (172,7.64) (176,7.35) (180,7.05) (184,6.82) (188,6.58) (192,6.30) (196,6.06) (200,5.78) (204,5.56) (208,5.33) (212,5.07) (216,4.80) (220,4.52) (224,4.32) (228,4.07) (232,3.84) (236,3.63) (240,3.73)};
+\end{axis}
+\end{tikzpicture}
+\caption{Simulated compressor failure. The vibration warning arrives at 66\,s while the temperature is still 4\degc; the
+breach follows 60\,s later.}\label{fig:trace}
+\end{figure}
+
+\begin{table}[t]
+\caption{Closed-loop timing after a fault (median, 5th--95th percentile, demo profile)}\label{tab:closed}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.25\columnwidth}p{0.2\columnwidth}p{0.2\columnwidth}p{0.2\columnwidth}@{}}
+\toprule
+ & Compressor, no TinyML & Compressor, TinyML & Door open \\ \midrule
+Above 8\degc{} (s) & 34 (23--46) & 33 (22--46) & not reached \\
+PRE\_ALERT (s) & 34 (23--46) & 6 & 11 \\
+BREACH (s) & 54 (43--66) & 53 (42--66) & 31 \\
+Lead time (s) & 20 & \textbf{47 (36--60)} & 20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The vibration warning does not prevent the breach, but it more than doubles the median warning time, from 20\,s to 47\,s.
+The door scenario shows the value of a time-based rule: the breach is declared after 30\,s although the median
+temperature is then only 7.2\degc, before the load is damaged. (Reported times include the 1\,s control period.)
+Absolute times hold only for the accelerated thermal model. In a real insulated van all times are longer, but
+the ordering, a mechanical warning before a thermal one, remains the useful result.
+
+\subsection{Packet loss}
+Table~\ref{tab:loss} reports latency under random packet loss. In all 24 runs, every one of the 7\,200 messages arrived,
+including those at QoS~0. This is expected, because TCP retransmits lost segments: packet loss is
+converted into \emph{delay}, not into message loss. The delay is substantial. At 20\,\% loss the 95th percentile
+varied between 0.3\,s and 3.5\,s for QoS~0 and~1, and reached 6.5\,s for QoS~2, whose four-packet exchange gives loss
+more opportunities to add a retransmission time-out. The two runs differ by up to a factor of eleven, so these figures
+indicate a range and not precise values.
+
+\begin{table}[t]
+\caption{Latency under packet loss: p95 in ms (run 1 / run 2)}\label{tab:loss}
+\centering\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & 0\,\% & 5\,\% & 10\,\% & 20\,\% \\ \midrule
+QoS 0 & 49 / 49 & 124 / 120 & 241 / 330 & 3\,418 / 312 \\
+QoS 1 & 53 / 43 & 125 / 128 & 367 / 270 & 3\,523 / 381 \\
+QoS 2 & 182 / 180 & 407 / 3\,468 & 2\,350 / 1\,109 & 6\,491 / 1\,979 \\ \midrule
+Delivered & 100\,\% & 100\,\% & 100\,\% & 100\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Link interruptions}\label{sec:qos}
+Messages are lost when the \emph{connection} breaks. We placed the publisher behind a proxy that adds 20\,ms of latency
+and aborts the TCP connection after exponentially distributed up-times with means of 5, 2 and 1\,s. Within each of the
+five repetitions all QoS levels used the same random seed. Table~\ref{tab:qos} and Fig.~\ref{fig:qos} show the
+results.
+
+\begin{table}[t]
+\caption{Link interruptions: 300 messages at 50\,Hz, mean of 5 runs}\label{tab:qos}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Link & QoS & Delivered (\%) & Min--max (\%) & p50 (ms) & p95 (ms) \\ \midrule
+stable & 0 & 100 & 100--100 & 31 & 41 \\
+ & 1 & 100 & 100--100 & 51 & 61 \\
+ & 2 & 100 & 100--100 & 155 & 165 \\ \midrule
+up $\sim$5\,s & 0 & 75.9 $\pm$ 8.4 & 64.0--82.0 & 31 & 41 \\
+ & 1 & \textbf{100} & 100--100 & 47 & 972 \\
+ & 2 & 91.9 $\pm$ 2.5 & 88.0--93.7 & 155 & 1\,189 \\ \midrule
+up $\sim$2\,s & 0 & 58.1 $\pm$ 16.0 & 41.7--82.0 & 31 & 41 \\
+ & 1 & \textbf{100} & 100--100 & 150 & 1\,042 \\
+ & 2 & 84.9 $\pm$ 6.3 & 78.3--93.7 & 267 & 1\,302 \\ \midrule
+up $\sim$1\,s & 0 & 37.5 $\pm$ 6.2 & 32.0--47.7 & 31 & 42 \\
+ & 1 & \textbf{100} & 100--100 & 512 & 1\,579 \\
+ & 2 & 77.8 $\pm$ 2.9 & 74.7--82.3 & 771 & 2\,322 \\
+\bottomrule
+\multicolumn{6}{@{}l}{\scriptsize $\pm$: sample standard deviation. Latency covers delivered messages only.}
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rep,ybar,bar width=6.5pt,height=54mm,enlarge x limits=0.17,symbolic x coords={stable,5 s,2 s,1 s},xtick=data,
+ xlabel={Mean link up-time},ylabel={Delivered (\%)},ymin=0,ymax=125,ytick={0,20,...,100},legend columns=3,
+ legend style={at={(0.5,0.98)},anchor=north},xmajorgrids=false]
+\addplot+[draw=qz,fill=qz!70,error bars/.cd,y dir=both,y explicit,error bar style={black}] coordinates {(stable,100) (5 s,75.9)+=(0,6.1)-=(0,11.9) (2 s,58.1)+=(0,23.9)-=(0,16.4) (1 s,37.5)+=(0,10.2)-=(0,5.5)};
+\addplot+[draw=qo,fill=qo!75] coordinates {(stable,100)(5 s,100)(2 s,100)(1 s,100)};
+\addplot+[draw=qt,fill=qt!60,error bars/.cd,y dir=both,y explicit,error bar style={black}] coordinates {(stable,100) (5 s,91.9)+=(0,1.8)-=(0,3.9) (2 s,84.9)+=(0,8.8)-=(0,6.6) (1 s,77.8)+=(0,4.5)-=(0,3.1)};
+\legend{QoS 0,QoS 1,QoS 2}
+\end{axis}
+\end{tikzpicture}
+\caption{Delivery ratio under abrupt link interruptions (mean of five runs; bars show minimum and maximum).}
+\label{fig:qos}
+\end{figure}
+
+\textbf{QoS~1 lost nothing.} It delivered all 4\,500 messages sent over interrupted links, across 40 connection resets
+during publishing. If losses were independent, the observation of zero losses would bound the true loss probability
+below 0.07\,\% with 95\,\% confidence. The price is delay: the 95th percentile rises from 61\,ms to about 1.6\,s,
+because messages wait for the next connection. For a reading that is stored for 30 days this delay is irrelevant.
+
+\textbf{QoS~0 loses what is sent while disconnected.} This suggests a simple model. If a publishing period of length
+$T_p$ contains $R$ resets and each takes a time $t_r$ to recover, the expected loss is
+\begin{equation}
+L \approx \frac{R\,t_r}{T_p}.
+\label{eq:loss}
+\end{equation}
+Here $T_p=6$\,s, and the client waits at least one second before reconnecting. Fig.~\ref{fig:model} compares
+(\ref{eq:loss}) with $t_r=1$\,s to the measured means. The average absolute difference is 2.1 percentage points, although the model
+has no fitted parameter. The practical conclusion is that QoS~0 loss depends mainly on how fast a client reconnects.
+For a van that is offline for 30\,s, all QoS~0 data from that period would be gone.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rep,height=46mm,xlabel={Mean resets while publishing},ylabel={QoS 0 loss (\%)},xmin=0,xmax=4.6,ymin=0,ymax=80,legend pos=north west]
+\addplot[gray,thick,domain=0:4.6]{x/6*100};
+\addplot[only marks,qz,mark=*,mark size=2.2pt] coordinates {(0,0)(1.4,24.1)(2.6,41.9)(4.0,62.5)};
+\legend{Model with $t_r=1$\,s,Measured (mean of 5 runs)}
+\end{axis}
+\end{tikzpicture}
+\caption{Measured QoS~0 loss against the model of (\ref{eq:loss}).}\label{fig:model}
+\end{figure}
+
+\textbf{QoS~2 delivered less than QoS~1.} This contradicts the intuition that a higher level is safer. The broker log
+shows messages discarded because the client exceeded its \emph{Receive Maximum}, the MQTT~5 limit on unacknowledged
+messages~\cite{mqtt5}, which is 20 here. After a reconnection the client library resends more in-flight QoS~2
+messages than the limit allows, and the broker drops the excess. Capping the client's in-flight window did not
+help, which points to the library's resend path. We have not confirmed this in the library's source code. The result
+supports our design: QoS~1 for the bulk of the data, and QoS~2 only for rare transition alerts, which never approach
+20 unacknowledged messages.
+
+\subsection{Connection set-up}
+Forty consecutive connections from a client container on the same host, each covering TCP, TLS~1.3 with ECDSA P-256 on
+both sides, and the MQTT CONNECT exchange, took 45.8\,ms (p50) and 47.4\,ms (p95). These values describe the gateway,
+not the microcontroller. On the simulated ESP32 the first connection takes far longer: in two
+boots of the final firmware, 11.1\,s passed between the start of the attempt and the authenticated MQTT session. Wokwi's processor timing is approximate, so this is an indication and not a hardware measurement. It nevertheless
+shows why the handshake must run on a different core from the safety loop, and why sessions are
+kept open instead of reconnecting for every message.
+
+\subsection{Alarm timing on the simulated ESP32}
+We ran a test build of the final firmware that adds 4\,\textdegree C to the sensor reading and later sets the wear input to its
+maximum. All other code was unchanged. The first reading of 9\,\textdegree C caused a pre-alert, and 21\,s later the van declared a
+breach with the red LED and the buzzer. After the reading returned to 5\,\textdegree C the van entered recovery and was back to
+normal after 15\,s. The wear fault raised the maintenance warning after 5\,s. These times match the configured limits
+to within one control or sensor period.
+
+\subsection{End-to-end operation}
+After a full restart of the stack all 23 automated checks passed. The eight simulated vans reconnected
+and replayed their buffers within 24\,s. In a one-hour window that included this restart and continuous fault
+injection, the platform stored 13\,417 messages with a device-to-database latency of 3\,ms (p95 over five minutes).
+Earlier measurements during a 45-minute soak on 7~December reached 40\,ms in busy phases, so
+Table~\ref{tab:req} gives the range.
+
+The escalation chain also behaved as designed. In five observed incidents, tier~2 was reached 61 to 69\,s after the breach
+or disconnection, and in one incident tier~3 was reached after 181\,s. The excess over 60\,s and 180\,s is explained by
+the 10\,s polling period of the escalation engine. When the simulator window was hidden, Wokwi paused van-01. The
+broker published its LWT and the incident escalated to tier~3 without any van software running, which is exactly the
+purpose of the LWT.
+
+\subsection{Alert time budget}
+Table~\ref{tab:budget} adds up the design limits and measured delays between a critical temperature and a notification.
+The local alarm depends only on the first row. The remote path stays well below the target of 10\,s, even though
+the network terms are 95th percentiles measured with 20\,ms of added delay.
+
+\begin{table}[t]
+\caption{Alert time budget for a critical temperature}\label{tab:budget}
+\centering\footnotesize
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Stage & Time & Basis \\ \midrule
+Wait for the next control cycle & $\le$1\,000\,ms & Task period \\
+Wait for the comms task & $\le$50\,ms & Task period \\
+Alert, van to Node-RED (QoS~2) & 165\,ms & Measured p95 \\
+Notification to the interface (QoS~1) & 61\,ms & Measured p95 \\ \midrule
+Total without processing time & $\approx$1.3\,s & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scaling estimate}
+Table~\ref{tab:scale} extrapolates the load. One hundred vans produce 50 messages per second, the same rate that a
+single benchmark client sustained over one connection with a p95 latency of 61\,ms at QoS~1. The broker is therefore
+not expected to be the first bottleneck. Storage grows linearly, and the 30-day retention rule bounds it. These are calculations
+rather than measurements; a load test with many concurrent TLS sessions remains to be done.
+
+\begin{table}[t]
+\caption{Calculated load for larger fleets}\label{tab:scale}
+\centering\footnotesize
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Vans & Messages/s & JSON per day & Rows kept (30 days) \\ \midrule
+10 & 5 & 0.14\,GB & 13 million \\
+100 & 50 & 1.35\,GB & 130 million \\
+1\,000 & 500 & 13.5\,GB & 1.3 billion \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Firmware update and rollback}
+On the workstation in Fig.~\ref{fig:workstation}, the device downloaded, verified and committed version 1.1.0. A
+deliberately broken version 1.2.0, whose networking is disabled, was downloaded and verified, because its signature
+is valid, but it failed the self-test and the bootloader restored version 1.1.0. This demonstrates that a valid
+signature is not proof of a \emph{working} image and that the self-test is a necessary second gate.
+
+\subsection{Requirements verification}
+Table~\ref{tab:verify} links each requirement to its evidence.
+
+\begin{table}[t]
+\caption{Requirements verification}\label{tab:verify}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.7\columnwidth}@{}}
+\toprule
+Requirement & Evidence \\ \midrule
+FR-1 to FR-3 & 15 native unit tests; Wokwi run; closed-loop study (Sec.~\ref{sec:closed}) \\
+FR-4 & Accuracy, severity and false-alarm studies (Sec.~\ref{sec:early}) \\
+FR-5, FR-6 & Interruption experiment (Sec.~\ref{sec:qos}); replay after restart \\
+FR-7, FR-9 & Full-stack checks for ingestion, API and audit \\
+FR-8 & Observed escalation at 61--69\,s and 181\,s \\
+FR-10 & Live interface and Grafana (Figs.~\ref{fig:grafana}, \ref{fig:live}) \\
+FR-11 & Committed update and automatic rollback (Fig.~\ref{fig:workstation}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=============================================================================
+\section{Discussion}\label{sec:disc}
+\subsection{Safety and connectivity are separate problems}
+The clearest architectural result is the separation between protecting the load and reporting on it. The closed-loop
+study shows that protection needs only the device. The network experiments show that reporting can be made reliable
+with QoS~1 and a buffer, at the cost of delay. Mixing the two, for example by letting the cloud decide when to sound an
+alarm, would make safety depend on the least reliable part of the system.
+
+\subsection{Threats to validity}
+\emph{Construct validity.} The vibration data are synthetic, and training and test data share one signal model. The
+accuracy figures show that the pipeline works, not that it would reach 97\,\% on a real compressor.
+\emph{Internal validity.} All containers run on one host, so absolute latencies exclude radio and wide-area
+delays. The comparisons between QoS levels remain fair because every level saw the same conditions.
+\emph{External validity.} Real cellular links fail in more complex ways than our proxy, with varying bandwidth and
+address changes. The thermal model is accelerated and has a single temperature, whereas a real compartment has gradients.
+\emph{Statistical validity.} Five runs give a usable estimate of spread but not narrow confidence intervals, and the
+packet-loss sweep has only two runs.
+
+\subsection{Lessons learned}
+Four lessons may help other teams. (1)~\emph{Repeat measurements.} Our first interruption experiment used a single run per
+setting and suggested that a worse link could deliver more messages. Five runs removed this artefact.
+(2)~\emph{Security controls need monitoring}, as the expiring CRL showed. (3)~\emph{Test the whole system on the target
+platform.} The port conflict and the time-out existed only between components, and our end-to-end script itself had
+to be rewritten because it relied on host tools that behave differently on Windows. (4)~\emph{Pin versions}, because a
+floating image tag turns a reproducible demonstration into a moving target.
+
+%=============================================================================
+\section{Privacy and Ethics}
+Compartment telemetry is not personal data, but driver identifiers and GPS tracks are. Table~\ref{tab:gdpr} maps
+the relevant GDPR principles~\cite{gdpr} to controls. The stored data are \emph{pseudonymous}, not anonymous, because whoever
+holds the key can link a pseudonym to a driver. We therefore treat the key as a secret of the same rank as a private
+key. Destroying or rotating it makes old pseudonyms unlinkable, a technique known as crypto-shredding, which
+supports erasure without rewriting the time series.
+
+\begin{table}[t]
+\caption{Privacy principles and controls}\label{tab:gdpr}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.33\columnwidth}p{0.58\columnwidth}@{}}
+\toprule
+Principle (GDPR) & Control \\ \midrule
+Purpose limitation, Art.~5(1)(b) & Data used for cold-chain safety only; no per-driver performance view \\
+Minimisation, Art.~5(1)(c) & Allow-listed fields; GPS rounded to about 1.1\,km \\
+Storage limitation, Art.~5(1)(e) & 30 days telemetry, 365 days audit \\
+Security, Art.~32 & mTLS, access control, signed firmware \\
+By design, Art.~25 & Pseudonymised before storage \\
+Erasure, Art.~17 & Key rotation (crypto-shredding) \\
+Accountability, Art.~5(2) & Audit log of operator actions \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three ethical questions guided the design. \emph{Surveillance:} a cold-chain system can easily become a driver-tracking
+tool, so we limit location precision and provide no individual rankings. \emph{Alarm fatigue:} false alarms
+endanger patients indirectly, because people stop reacting, which is why we measured and reported the false-warning
+rate. \emph{Responsibility:} the platform never decides that a batch must be discarded. It informs a qualified
+person, who takes that decision and is recorded as having taken it.
+
+%=============================================================================
+\section{Limitations and Future Work}\label{sec:limits}
+The main limitations and the corresponding next steps are:
+\begin{itemize}
+\item \textbf{Synthetic vibration data.} The model must be retrained and validated with recordings from real compressors.
+\item \textbf{Short blackout coverage.} The RAM buffer covers 96\,s. A log-structured buffer in flash would cover hours and
+survive a power loss.
+\item \textbf{Certificate dates on the ESP32.} The prebuilt Arduino libraries do not check validity dates and support
+only MQTT~3.1.1 on the device. A custom ESP-IDF build would remove both limits.
+\item \textbf{Physical protection.} Keys are readable from flash in the simulation. Production needs Secure Boot~v2,
+flash encryption and key generation on the device.
+\item \textbf{Single edge host.} The backend has no redundancy. A bridged second broker and replicated storage would be
+needed for a national fleet.
+\item \textbf{Hardware validation.} Timing and radio behaviour should be confirmed on ESP32 boards and an LTE-M or NB-IoT
+modem.
+\end{itemize}
+
+%=============================================================================
+\section{Conclusion}
+SP-01 shows that a cold-chain platform can be safe offline, authenticated on every device link and reproducible
+with one command. A four-state FSM and a 3.6\,kB neural network protect the vaccine on the device itself. Mutual TLS,
+topic-level access control and signed updates with rollback protect the fleet, and a containerised pipeline provides
+analytics, escalation and accountability.
+
+The measurements add three concrete findings. QoS~1 with a persistent session delivered every message across 40 connection
+resets, whereas QoS~0 lost data in proportion to the reconnection time and QoS~2 performed worse than QoS~1 with the
+tested client. An on-device vibration warning more than doubled the warning time before a simulated breach. Finally, looking
+for weaknesses in our own system was as valuable as adding features: it revealed an expiring revocation list that
+would have stopped the entire fleet, and a false-warning rate that would have eroded trust in the alarm. Both are
+now corrected.
+
+%=============================================================================
+\appendices
+\section{Reproducibility}\label{app:repro}
+The repository contains all source code, configuration, benchmark results and the source of this report. The
+only prerequisites for the stack are Docker and Git:
+\begin{lstlisting}[language=bash]
+git clone https://github.com/NoorRizwan/
+          iot-project-cold-chain.git
+cd iot-project-cold-chain
+docker compose up -d --build   # start everything
+bash tools/smoke_test.sh       # 23 checks
+docker compose --profile bench run --rm bench
+\end{lstlisting}
+Grafana is then available on port 3000 and the live interface on port 8080. The ESP32 firmware is built with
+\texttt{pio run -e van-01} and started with the Wokwi extension for VS Code. Table~\ref{tab:map} shows where to find each
+part.
+
+\begin{table}[ht]
+\caption{Repository map}\label{tab:map}
+\centering\footnotesize
+\begin{tabular}{@{}lp{0.62\columnwidth}@{}}
+\toprule
+Folder & Content \\ \midrule
+\texttt{firmware/} & ESP32 project, portable core, unit tests, Wokwi circuits \\
+\texttt{ml/} & Data generator, training, robustness study \\
+\texttt{fleet/} & Van simulator, cooling-failure study \\
+\texttt{bench/} & Network experiments and results \\
+\texttt{nodered/}, \texttt{grafana/} & Pipeline, dashboards, alert rules \\
+\texttt{dashboard/} & Live WebSocket interface \\
+\texttt{pki/}, \texttt{broker/}, \texttt{ota/} & Certificates, access control, update server \\
+\texttt{tools/}, \texttt{.github/} & Smoke test, release tool, CI/CD \\
+\texttt{docs/} & Requirements, threat model, privacy \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Contribution Matrix}\label{app:contrib}
+\begin{center}\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{0.2\columnwidth}p{0.47\columnwidth}>{\centering\arraybackslash}m{0.22\columnwidth}@{}}
+\toprule
+Member & Responsibility & Signature \\ \midrule
+Noor Rizwan (BSSE23042) & M1, firmware and TinyML: HAL, FreeRTOS tasks, safety FSM, on-device OTA client, model training & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/noor.png} \\
+Tehreem Mazhar (BSSE23086) & M2, networking: MQTT contract, LWT, buffering, fleet simulator, benchmarks & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/tehreem.png} \\
+Abdullah Shafqat (BSSE23070) & M3, backend: Docker stack, Node-RED, InfluxDB, Grafana, live interface & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/abdullah.png} \\
+Menahil (BSSE23071) & M4, security and DevOps: PKI, mTLS, access control, OTA server and signing, CI/CD, privacy & \includegraphics[height=9mm,width=0.2\columnwidth,keepaspectratio]{signatures/menahil.png} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

@@ -31,7 +31,7 @@ and the Ring Road.
 | NFR-5 | Breach notification to on-call staff | ≤ 10 s after the FSM transition | QoS 2 alert → Node-RED → notification in < 1 s |
 | NFR-6 | Security | mutual TLS on every device-facing link (MQTT and OTA) and for every MQTT client, least privilege, no plaintext MQTT listener, signed firmware | see `threat-model.md` |
 | NFR-7 | Privacy | no direct identifiers stored; 30-day telemetry retention | see `gdpr.md` |
-| NFR-8 | Footprint | firmware < 1.9 MB OTA slot, RAM < 50 % | 1.27 MB flash (64.6 %), 97.6 kB RAM (29.8 %) |
+| NFR-8 | Footprint | firmware < 1.9 MB OTA slot, RAM < 50 % | 1.27 MB flash (64.8 %), 97.7 kB RAM (29.8 %) |
 | NFR-9 | TinyML | ≥ 90 % int8 accuracy, < 5 ms inference, < 16 kB arena | 97.9 % (test), 97.75 % on firmware signals, 3.6 kB model, 8 kB arena |
 
 ## Demo profile vs. production values
