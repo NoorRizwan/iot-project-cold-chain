@@ -18,6 +18,7 @@ QueueHandle_t g_cmds = nullptr;
 volatile bool g_connected = false;
 volatile bool g_link_enabled = true;
 bool g_mqtt_started = false;
+volatile uint32_t g_connect_start_ms = 0;   // start of the current TCP + TLS + CONNECT attempt
 // Store-and-forward buffer: 48 x 680 B ~= 32 KB of static RAM, drop-oldest on overflow
 cc::RingBuffer<OutMsg, 48> g_buffer;
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -29,14 +30,18 @@ const char* kWillMsg = "{\"online\":false,\"reason\":\"lwt\",\"device\":\"" DEVI
 void on_mqtt(void*, esp_event_base_t, int32_t id, void* data) {
     auto* e = static_cast<esp_mqtt_event_handle_t>(data);
     switch (static_cast<esp_mqtt_event_id_t>(id)) {
+        case MQTT_EVENT_BEFORE_CONNECT:
+            g_connect_start_ms = millis();
+            break;
         case MQTT_EVENT_CONNECTED: {
+            const uint32_t connect_ms = millis() - g_connect_start_ms;
             g_connected = true;
             esp_mqtt_client_subscribe(g_client, TOPIC_BASE "cmd/#", 1);
             char birth[160];
             snprintf(birth, sizeof birth, "{\"online\":true,\"fw\":\"%s\",\"device\":\"%s\",\"kind\":\"esp32\"}",
                      FW_VERSION, DEVICE_ID);
             esp_mqtt_client_publish(g_client, kWillTopic, birth, 0, 1, 1);   // retained birth
-            log_i("MQTT connected (mTLS) to %s", MQTT_HOST);
+            log_i("MQTT connected (mTLS) to %s in %lu ms", MQTT_HOST, (unsigned long)connect_ms);
             break;
         }
         case MQTT_EVENT_DISCONNECTED:
