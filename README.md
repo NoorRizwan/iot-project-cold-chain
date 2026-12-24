@@ -5,9 +5,9 @@
 | Role | Member | ID | Owns |
 |---|---|---|---|
 | M1 Firmware + TinyML | Noor Rizwan | BSSE23042 | `firmware/`, `ml/` |
-| M2 Networking | Tehreem | BSSE23086 | `fleet/`, MQTT topics/QoS/LWT, offline buffering, `bench/` |
-| M3 Backend | Abdullah | BSSE23070 | `docker-compose.yml`, `nodered/`, `grafana/`, `dashboard/` |
-| M4 Security / DevOps | Menahil | BSSE23071 | `pki/`, `broker/`, `ota/`, `tools/`, `.github/`, `docs/threat-model.md`, `docs/gdpr.md` |
+| M2 Networking | Tehreem Mazhar | BSSE23086 | `fleet/`, MQTT topics/QoS/LWT, offline buffering, `bench/` |
+| M3 Backend | Abdullah Shafqat | BSSE23070 | `docker-compose.yml`, `nodered/`, `grafana/`, `dashboard/` |
+| M4 Security / DevOps | Menahil Naeem | BSSE23071 | `pki/`, `broker/`, `ota/`, `tools/`, `.github/`, `docs/threat-model.md`, `docs/gdpr.md` |
 
 An end-to-end platform that monitors refrigerated vaccine vans. Each van keeps vaccines inside the WHO
 2–8 °C band using an on-device safety state machine. It detects compressor wear with an int8 TinyML model,
@@ -191,7 +191,7 @@ dashboard/    FastAPI + WebSocket live fleet UI
 ota/          nginx HTTPS+mTLS firmware server
 bench/        protocol benchmark harness and results
 tools/        ota_release.py, smoke_test.sh
-docs/         requirements, threat model, GDPR, viva notes per member
+docs/         requirements, threat model, GDPR
 report/       IEEE-format LaTeX report (upload this folder to Overleaf)
 ```
 
