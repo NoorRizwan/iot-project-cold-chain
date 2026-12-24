@@ -23,7 +23,7 @@
 5. **TinyML pipeline:** 256 samples @ 1 kHz → 8 features (RMS, peak, crest, kurtosis, Goertzel amplitudes at
    1× = 50 Hz, 2×, bearing defect BPFO = 157 Hz, high-frequency energy) → standardise → int8 quantise
    → TFLite Micro (FullyConnected + Softmax only) → 3 classes. Anomaly score = 1 − P(normal), debounced
-   (2 windows above 0.6 to set, 3 below 0.4 to clear).
+   (3 windows above 0.6 to set, 3 below 0.4 to clear).
 6. **Model:** Dense 16-12-3, trained on 4 500 synthetic windows, full-int8 post-training quantisation with a
    representative dataset. **97.9 %** on an independent test set, **97.75 %** on windows produced by the
    *firmware's own* C++ code, 3.6 kB, 8 kB arena. The golden-vector test proves the C++ features equal the

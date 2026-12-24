@@ -251,7 +251,8 @@ void test_debouncer_ignores_single_spike() {
     TEST_ASSERT_FALSE(d.update(0.95f));     // one door slam
     TEST_ASSERT_FALSE(d.update(0.1f));
     TEST_ASSERT_FALSE(d.update(0.9f));
-    TEST_ASSERT_TRUE(d.update(0.9f));       // two consecutive -> real
+    TEST_ASSERT_FALSE(d.update(0.9f));      // two in a row can still be noise
+    TEST_ASSERT_TRUE(d.update(0.9f));       // three consecutive -> real
     TEST_ASSERT_TRUE(d.update(0.1f));
     TEST_ASSERT_TRUE(d.update(0.1f));
     TEST_ASSERT_FALSE(d.update(0.1f));      // three consecutive clear -> off

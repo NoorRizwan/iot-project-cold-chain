@@ -1,5 +1,6 @@
 // Hysteresis for the TinyML anomaly flag: one noisy window (e.g. a door slam) must not
-// trip the alarm, and a real fault must not flicker on/off.
+// trip the alarm, and a real fault must not flicker on/off. Three windows are required because two still
+// gave about ten false maintenance warnings per van and day (see ml/robustness.py).
 #pragma once
 #include <cstdint>
 
@@ -7,7 +8,7 @@ namespace cc {
 
 class AnomalyDebouncer {
 public:
-    AnomalyDebouncer(float on_thr = 0.6f, float off_thr = 0.4f, uint8_t on_count = 2, uint8_t off_count = 3)
+    AnomalyDebouncer(float on_thr = 0.6f, float off_thr = 0.4f, uint8_t on_count = 3, uint8_t off_count = 3)
         : on_thr_(on_thr), off_thr_(off_thr), on_n_(on_count), off_n_(off_count) {}
 
     bool update(float score) {
